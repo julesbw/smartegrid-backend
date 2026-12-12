@@ -97,7 +97,7 @@ git --version
 ### 1. Clone the repository
 
 ```bash
-git clone <repository-url>
+git clone <https://github.com/julesbw/smartegrid-backend>
 cd smartegrid-backend
 ```
 
