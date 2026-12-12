@@ -1,40 +1,86 @@
 
-import json
 import os
+import logging
 
 import paho.mqtt.client as mqtt
 
+from pydantic import ValidationError
 
-MQTT_HOST = os.getenv("MQTT_HOST", "localhost")
+from app.schemas.telemetry import TelemetryReading
+
+
+MQTT_HOST = os.getenv("MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "1883"))
 
 TOPIC = "smartegrid/meters/+/telemetry"
 
 
-def on_connect(client, userdata, flags, reason_code, properties):
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+logger = logging.getLogger(__name__)
+
+
+def on_connect(
+    client, userdata, flags,
+    reason_code, properties
+):
+
     if reason_code == 0:
-        print("[Subscriber] Connected to MQTT broker")
+        logger.info("Connected to MQTT broker")
         client.subscribe(TOPIC, qos=1)
-        print(f"[Subscriber] Listening to {TOPIC}")
+        logger.info("Listening to %s", TOPIC)
+
     else:
-        print(f"[Error] Connection failed: {reason_code}")
+        logger.error(
+            "Connection rejected: %s",
+            reason_code
+        )
 
 
 def on_message(client, userdata, message):
+
     try:
-        payload = json.loads(
-            message.payload.decode("utf-8")
+
+        reading = TelemetryReading.model_validate_json(
+            message.payload
         )
 
-        print("\n[Telemetry received]")
-        print(f"Topic: {message.topic}")
-        print(json.dumps(payload, indent=4))
+        topic_meter_id = message.topic.split("/")[2]
 
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        print(f"[Error] Invalid payload: {error}")
+        if topic_meter_id != reading.meter_id:
+            raise ValueError(
+                "Meter ID does not match MQTT topic"
+            )
+
+        logger.info(
+            "[VALID] %s | %s | %.2f W | %.5f kWh",
+            reading.meter_id,
+            reading.timestamp.isoformat(),
+            reading.power_w,
+            reading.energy_kwh
+        )
+
+    except ValidationError as error:
+
+        logger.warning(
+            "[INVALID] Topic: %s | %s",
+            message.topic,
+            error
+        )
+
+    except ValueError as error:
+
+        logger.warning(
+            "[REJECTED] %s",
+            error
+        )
 
 
 def main():
+
     client = mqtt.Client(
         mqtt.CallbackAPIVersion.VERSION2,
         client_id="smartegrid-backend"
@@ -43,13 +89,29 @@ def main():
     client.on_connect = on_connect
     client.on_message = on_message
 
-    client.connect(MQTT_HOST, MQTT_PORT, 60)
-
     try:
+
+        client.connect(
+            MQTT_HOST,
+            MQTT_PORT,
+            keepalive=60
+        )
+
         client.loop_forever()
+
     except KeyboardInterrupt:
-        print("\n[Subscriber] Stopping")
+
+        logger.info("Subscriber stopped by user")
+
+    except OSError as error:
+
+        logger.error(
+            "MQTT connection failed: %s",
+            error
+        )
+
     finally:
+
         client.disconnect()
 
 
