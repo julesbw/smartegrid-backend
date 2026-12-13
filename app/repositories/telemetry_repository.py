@@ -44,6 +44,14 @@ class TelemetryRepository(Protocol):
     ) -> int:
         ...
 
+    async def get_all_readings(
+        self,
+        meter_id: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None
+    ) -> list[TelemetryReading]:
+        ...
+
 
 class InMemoryTelemetryRepository:
 
@@ -191,3 +199,24 @@ class InMemoryTelemetryRepository:
 
             self._readings.clear()
             self._latest.clear()
+
+    
+    async def get_all_readings(
+        self,
+        meter_id: str | None = None,
+        start: datetime | None = None,
+        end: datetime | None = None
+    ) -> list[TelemetryReading]:
+
+        if start is not None and end is not None:
+            if start >= end:
+                raise ValueError("Invalid time range")
+
+        async with self._lock:
+
+            return self._filter_readings(
+                meter_id=meter_id,
+                start=start,
+                end=end
+            )
+

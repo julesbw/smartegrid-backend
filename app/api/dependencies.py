@@ -19,6 +19,8 @@ from app.repositories.telemetry_repository import (
 
 from app.services.telemetry_service import TelemetryService
 
+from app.services.summary_service import EnergySummaryService
+
 @lru_cache(maxsize=1)
 def get_meter_repository() -> MeterRepository:
 
@@ -51,6 +53,21 @@ def get_telemetry_service(
 ) -> TelemetryService:
 
     return TelemetryService(
+        telemetry_repository=telemetry_repository,
+        meter_repository=meter_repository
+    )
+
+
+def get_summary_service(
+    telemetry_repository: TelemetryRepository = Depends(
+        get_telemetry_repository
+    ),
+    meter_repository: MeterRepository = Depends(
+        get_meter_repository
+    )
+) -> EnergySummaryService:
+
+    return EnergySummaryService(
         telemetry_repository=telemetry_repository,
         meter_repository=meter_repository
     )
