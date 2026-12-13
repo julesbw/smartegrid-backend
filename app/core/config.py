@@ -1,6 +1,6 @@
 
 import os
-
+from pathlib import Path
 
 APP_NAME = "SmartEGrid Backend"
 
@@ -21,3 +21,11 @@ CORS_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+
+BASE_DIR = Path(__file__).resolve().parents[2]
+
+DATA_DIR = BASE_DIR / "data"
+
+BUILDING_METADATA_PATH = (
+    DATA_DIR / "building_metadata.csv"
+)

@@ -1,0 +1,11 @@
+meter_id,building_id,site_id,building_type,floor_area_m2,year_built,floor_count,has_solar,has_battery
+M001,B001,S01,Home,96,1985,3,0,0
+M002,B002,S01,Home,108,2010,3,1,0
+M003,B003,S01,Home,171,1989,2,0,0
+M004,B004,S01,Home,105,2003,2,1,1
+M005,B005,S01,Home,123,1972,2,0,0
+M006,B006,S02,Office,879,1987,2,0,0
+M007,B007,S02,Office,1787,2013,2,1,1
+M008,B008,S02,Office,1004,1974,2,0,0
+M009,B009,S02,Office,1462,1997,4,1,1
+M010,B010,S02,Office,1652,1999,6,0,0

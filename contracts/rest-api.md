@@ -35,7 +35,29 @@ Returns the available smart meters and their metadata.
 
 Response model: MeterListResponse
 
-## 3. Latest Readings
+## 3. Get Meter by ID
+
+GET /api/v1/meters/{meter_id}
+
+Returns the metadata of a specific smart meter.
+
+Path parameters:
+
+| Parameter | Type   | Required |
+| --------- | ------ | -------- |
+| meter_id  | string | Yes      |
+
+Example:
+
+GET /api/v1/meters/M001
+
+Response model: Meter
+
+Error responses:
+
+- 404: Meter not found.
+
+## 4. Latest Readings
 
 GET /api/v1/meters/latest
 
@@ -46,7 +68,7 @@ Response model: LatestReadingsResponse
 
 Meters without readings are not included.
 
-## 4. Historical Readings
+## 5. Historical Readings
 
 GET /api/v1/readings
 
@@ -73,7 +95,7 @@ returned in the current response.
 
 Response model: ReadingsResponse
 
-## 5. Energy Summary
+## 6. Energy Summary
 
 GET /api/v1/summary
 
