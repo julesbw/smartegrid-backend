@@ -1,6 +1,6 @@
 # WebSocket Integration Contract
 
-Version: 1.0.0-draft
+Version: 1.0.0
 
 ## Endpoint
 
@@ -10,24 +10,26 @@ ws://localhost:8000/ws/live
 
 All server events use the following envelope:
 
+```json
 {
 "type": "event.name",
 "version": "1.0",
-"data": {}
+"data": []
 }
+```
 
 ## Event Types
 
-| Event                  | Description                  |
-| ---------------------- | ---------------------------- |
-| telemetry.updated      | New processed meter readings |
-| anomaly.detected       | Detected energy anomalies    |
-| alert.created          | New system alerts            |
-| recommendation.created | New recommendations          |
-| meter.status_changed   | Meter connectivity changes   |
+| Event             | Status      | Description                  |
+| ----------------- | ----------- | ---------------------------- |
+| telemetry.updated | Implemented | New processed meter readings |
+
+The other event types are reserved for future service integrations and are
+not currently emitted by the backend.
 
 ## Telemetry Event
 
+```json
 {
 "type": "telemetry.updated",
 "version": "1.0",
@@ -47,6 +49,10 @@ All server events use the following envelope:
 }
 ]
 }
+```
+
+The `data` array contains one or more valid `ProcessedReading` objects. The
+current MQTT ingestion path emits one object per event.
 
 ## Multi-device Support
 
@@ -61,10 +67,26 @@ Devices are not required to publish simultaneously.
 
 ## Connection Management
 
-The frontend should support automatic reconnection.
+The endpoint is server-to-client telemetry delivery. Client messages are not
+used by the current implementation.
+
+Each client has an independent bounded asynchronous queue with a maximum of
+256 events. Broadcasts use non-blocking insertion, preserving event order
+within a client queue and preventing one slow client from blocking MQTT
+ingestion or other clients.
+
+The sender applies a 10-second send timeout. A client is disconnected with
+WebSocket close code `1013` when its queue overflows or a send times out.
+The manager also closes all active queues during application shutdown.
+
+The frontend must support automatic reconnection.
 
 After reconnecting, the frontend should retrieve the
 latest available readings through the REST API.
+
+WebSocket delivery is not replayed. Events missed while disconnected must be
+recovered through REST endpoints, especially `GET /api/v1/meters/latest` and
+`GET /api/v1/readings`.
 
 ## Missing Values
 
@@ -76,9 +98,26 @@ corresponding services have not produced a result.
 Authentication and authorization requirements will
 be defined with the security team.
 
+## Frontend State Rules
+
+The frontend must merge readings independently by `meter_id`. A reading for
+one meter must not replace the complete state of every other meter. When an
+incoming reading has an older `timestamp` than the current reading for the
+same meter, the frontend must ignore it.
+
+## Current Limitations
+
+- Telemetry storage is in memory and is lost on process restart.
+- The application must run with one FastAPI worker.
+- There is no event replay, cursor, or durable WebSocket backlog.
+- Authentication and authorization are not implemented.
+- Tariff, cost, emissions, and anomaly fields remain `null` until their
+  corresponding services are implemented.
+
 ## Implementation Status
 
-The telemetry event is the initial integration target.
+The `telemetry.updated` event is implemented and published after a valid
+reading is stored successfully. Duplicate readings are ignored.
 
 Additional event payloads will be defined with the
 corresponding service owners.

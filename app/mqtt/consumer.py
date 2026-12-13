@@ -1,8 +1,12 @@
 
 import asyncio
 import logging
+import threading
 
-from concurrent.futures import Future
+from concurrent.futures import (
+    CancelledError,
+    Future
+)
 
 import paho.mqtt.client as mqtt
 
@@ -11,6 +15,9 @@ from pydantic import ValidationError
 from app.schemas.telemetry import TelemetryReading
 from app.services.telemetry_service import TelemetryService
 
+from app.schemas.events import TelemetryUpdatedEvent
+
+from app.websocket.manager import ConnectionManager
 
 logger = logging.getLogger(__name__)
 
@@ -22,17 +29,29 @@ class MQTTConsumer:
     def __init__(
         self,
         service: TelemetryService,
+        connection_manager: ConnectionManager,
         host: str = "127.0.0.1",
-        port: int = 1883
+        port: int = 1883,
+        shutdown_timeout: float = 5.0
     ):
 
+        if shutdown_timeout <= 0:
+            raise ValueError("Invalid shutdown timeout")
+
         self.service = service
+        self.connection_manager = connection_manager
         self.host = host
         self.port = port
+        self.shutdown_timeout = shutdown_timeout
 
         self.loop: asyncio.AbstractEventLoop | None = None
 
         self.connected = False
+        self._started = False
+        self._stopping = False
+
+        self._pending_lock = threading.Lock()
+        self._pending_futures: set[Future] = set()
 
         self.client = mqtt.Client(
             callback_api_version=(
@@ -109,7 +128,15 @@ class MQTTConsumer:
                 message.payload
             )
 
-            topic_meter_id = message.topic.split("/")[2]
+            topic_parts = message.topic.split("/")
+
+            if len(topic_parts) < 3:
+
+                raise ValueError(
+                    "Invalid MQTT telemetry topic"
+                )
+
+            topic_meter_id = topic_parts[2]
 
             if topic_meter_id != reading.meter_id:
 
@@ -117,18 +144,44 @@ class MQTTConsumer:
                     "Topic and payload meter IDs do not match"
                 )
 
-            if self.loop is None or self.loop.is_closed():
+            with self._pending_lock:
 
-                logger.warning(
-                    "Application event loop unavailable"
+                loop = self.loop
+
+                if (
+                    self._stopping
+                    or loop is None
+                    or loop.is_closed()
+                ):
+
+                    logger.warning(
+                        "Application event loop unavailable"
+                    )
+
+                    return
+
+                coroutine = self._process_reading(
+                    reading
                 )
 
-                return
+                try:
 
-            future = asyncio.run_coroutine_threadsafe(
-                self._process_reading(reading),
-                self.loop
-            )
+                    future = asyncio.run_coroutine_threadsafe(
+                        coroutine,
+                        loop
+                    )
+
+                except RuntimeError:
+
+                    coroutine.close()
+
+                    logger.warning(
+                        "Application event loop unavailable"
+                    )
+
+                    return
+
+                self._pending_futures.add(future)
 
             future.add_done_callback(
                 self._handle_result
@@ -144,7 +197,7 @@ class MQTTConsumer:
     async def _process_reading(
         self,
         reading: TelemetryReading
-    ):
+    ) -> None:
 
         if reading.timestamp.utcoffset() is not None:
 
@@ -167,6 +220,14 @@ class MQTTConsumer:
 
             return
 
+        event = TelemetryUpdatedEvent(
+            data=[processed]
+        )
+
+        self.connection_manager.broadcast(
+            event
+        )
+
         logger.info(
             "Stored reading: %s | %s | %.2f W",
             processed.meter_id,
@@ -174,12 +235,27 @@ class MQTTConsumer:
             processed.power_w
         )
 
-    @staticmethod
-    def _handle_result(future: Future):
+    def _handle_result(
+        self,
+        future: Future
+    ) -> None:
 
         try:
 
             future.result()
+
+        except CancelledError:
+
+            logger.debug(
+                "Pending telemetry processing cancelled"
+            )
+
+        except ValueError as error:
+
+            logger.warning(
+                "Rejected telemetry reading: %s",
+                error
+            )
 
         except Exception:
 
@@ -187,29 +263,118 @@ class MQTTConsumer:
                 "Telemetry processing failed"
             )
 
+        finally:
+
+            with self._pending_lock:
+
+                self._pending_futures.discard(
+                    future
+                )
+
+    async def _wait_for_pending(self) -> None:
+
+        with self._pending_lock:
+
+            futures = tuple(
+                self._pending_futures
+            )
+
+        if not futures:
+
+            return
+
+        wrapped = [
+            asyncio.wrap_future(future)
+            for future in futures
+        ]
+
+        try:
+
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *wrapped,
+                    return_exceptions=True
+                ),
+                timeout=self.shutdown_timeout
+            )
+
+        except TimeoutError:
+
+            logger.warning(
+                "Cancelling pending telemetry processing "
+                "during shutdown"
+            )
+
+            for future in futures:
+
+                future.cancel()
+
+            await asyncio.gather(
+                *wrapped,
+                return_exceptions=True
+            )
+
     async def start(self):
 
-        self.loop = asyncio.get_running_loop()
+        loop = asyncio.get_running_loop()
 
-        self.client.connect_async(
-            self.host,
-            self.port,
-            keepalive=60
-        )
+        with self._pending_lock:
 
-        self.client.loop_start()
+            if self._started:
+
+                return
+
+            self.loop = loop
+            self._stopping = False
+            self._started = True
+
+        try:
+
+            self.client.connect_async(
+                self.host,
+                self.port,
+                keepalive=60
+            )
+
+            self.client.loop_start()
+
+        except Exception:
+
+            with self._pending_lock:
+
+                self._started = False
+                self._stopping = True
+                self.loop = None
+
+            raise
 
         logger.info("MQTT consumer started")
 
     async def stop(self):
 
-        self.client.disconnect()
+        with self._pending_lock:
 
-        await asyncio.to_thread(
-            self.client.loop_stop
-        )
+            was_started = self._started
+            self._stopping = True
 
-        self.connected = False
-        self.loop = None
+        if was_started:
+
+            try:
+
+                self.client.disconnect()
+
+            finally:
+
+                await asyncio.to_thread(
+                    self.client.loop_stop
+                )
+
+        await self._wait_for_pending()
+
+        with self._pending_lock:
+
+            self.connected = False
+            self._started = False
+            self.loop = None
 
         logger.info("MQTT consumer stopped")

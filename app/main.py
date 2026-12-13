@@ -28,6 +28,9 @@ from app.services.telemetry_service import TelemetryService
 
 from app.schemas.responses import HealthResponse
 
+from app.websocket.manager import ConnectionManager
+from app.websocket.router import router as websocket_router
+
 
 logging.basicConfig(
     level=logging.INFO,
@@ -38,35 +41,50 @@ logging.basicConfig(
 @asynccontextmanager
 async def lifespan(app: FastAPI):
 
-    meter_repository = get_meter_repository()
+    connection_manager = ConnectionManager()
 
-    telemetry_repository = get_telemetry_repository()
+    app.state.connection_manager = connection_manager
 
-    # Preload meter metadata before accepting requests.
-    await meter_repository.get_all()
-
-    telemetry_service = TelemetryService(
-        telemetry_repository=telemetry_repository,
-        meter_repository=meter_repository
-    )
-
-    consumer = MQTTConsumer(
-        service=telemetry_service,
-        host=MQTT_HOST,
-        port=MQTT_PORT
-    )
-
-    app.state.mqtt_consumer = consumer
-
-    await consumer.start()
+    consumer = None
 
     try:
+
+        meter_repository = get_meter_repository()
+
+        telemetry_repository = get_telemetry_repository()
+
+        # Preload meter metadata before accepting requests.
+        await meter_repository.get_all()
+
+        telemetry_service = TelemetryService(
+            telemetry_repository=telemetry_repository,
+            meter_repository=meter_repository
+        )
+
+        consumer = MQTTConsumer(
+            service=telemetry_service,
+            connection_manager=connection_manager,
+            host=MQTT_HOST,
+            port=MQTT_PORT
+        )
+
+        app.state.mqtt_consumer = consumer
+
+        await consumer.start()
 
         yield
 
     finally:
 
-        await consumer.stop()
+        try:
+
+            if consumer is not None:
+
+                await consumer.stop()
+
+        finally:
+
+            connection_manager.close_all()
 
 
 app = FastAPI(
@@ -96,6 +114,10 @@ app.add_middleware(
 app.include_router(
     api_router,
     prefix=API_PREFIX
+)
+
+app.include_router(
+    websocket_router
 )
 
 

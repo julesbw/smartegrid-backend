@@ -142,8 +142,15 @@ will be coordinated with the security team.
 
 ## Implementation Status
 
-This document defines the proposed initial REST API.
+The initial REST API is implemented under the `/api/v1` prefix:
 
-Endpoints are pending implementation.
+- `GET /api/v1/meters`
+- `GET /api/v1/meters/{meter_id}`
+- `GET /api/v1/meters/latest`
+- `GET /api/v1/readings`
+- `GET /api/v1/summary`
+
+The current implementation uses in-memory telemetry storage and does not yet
+provide authentication or persistent database storage.
 
 The contract requires cross-team validation.
