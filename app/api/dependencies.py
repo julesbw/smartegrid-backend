@@ -12,6 +12,12 @@ from app.repositories.meter_repository import (
 
 from app.services.meter_service import MeterService
 
+from app.repositories.telemetry_repository import (
+    TelemetryRepository,
+    InMemoryTelemetryRepository
+)
+
+from app.services.telemetry_service import TelemetryService
 
 @lru_cache(maxsize=1)
 def get_meter_repository() -> MeterRepository:
@@ -28,3 +34,23 @@ def get_meter_service(
 ) -> MeterService:
 
     return MeterService(repository)
+
+@lru_cache(maxsize=1)
+def get_telemetry_repository() -> TelemetryRepository:
+
+    return InMemoryTelemetryRepository()
+
+
+def get_telemetry_service(
+    telemetry_repository: TelemetryRepository = Depends(
+        get_telemetry_repository
+    ),
+    meter_repository: MeterRepository = Depends(
+        get_meter_repository
+    )
+) -> TelemetryService:
+
+    return TelemetryService(
+        telemetry_repository=telemetry_repository,
+        meter_repository=meter_repository
+    )
