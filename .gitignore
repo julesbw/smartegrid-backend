@@ -29,3 +29,8 @@ dist/
 # Logs and OS files
 *.log
 .DS_Store
+
+generated_reports/
+.venv/
+__pycache__/
+.pytest_cache/
