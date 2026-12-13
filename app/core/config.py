@@ -29,3 +29,12 @@ DATA_DIR = BASE_DIR / "data"
 BUILDING_METADATA_PATH = (
     DATA_DIR / "building_metadata.csv"
 )
+
+MQTT_HOST = os.getenv(
+    "MQTT_HOST",
+    "127.0.0.1"
+)
+
+MQTT_PORT = int(
+    os.getenv("MQTT_PORT", "1883")
+)

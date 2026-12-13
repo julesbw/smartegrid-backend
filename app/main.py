@@ -1,17 +1,72 @@
 
+import logging
+
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import router as api_router
+
+from app.api.dependencies import (
+    get_meter_repository,
+    get_telemetry_repository
+)
 
 from app.core.config import (
     APP_NAME,
     APP_VERSION,
     API_PREFIX,
     CORS_ORIGINS,
+    MQTT_HOST,
+    MQTT_PORT
 )
 
+from app.mqtt.consumer import MQTTConsumer
+
+from app.services.telemetry_service import TelemetryService
+
 from app.schemas.responses import HealthResponse
+
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    meter_repository = get_meter_repository()
+
+    telemetry_repository = get_telemetry_repository()
+
+    # Preload meter metadata before accepting requests.
+    await meter_repository.get_all()
+
+    telemetry_service = TelemetryService(
+        telemetry_repository=telemetry_repository,
+        meter_repository=meter_repository
+    )
+
+    consumer = MQTTConsumer(
+        service=telemetry_service,
+        host=MQTT_HOST,
+        port=MQTT_PORT
+    )
+
+    app.state.mqtt_consumer = consumer
+
+    await consumer.start()
+
+    try:
+
+        yield
+
+    finally:
+
+        await consumer.stop()
 
 
 app = FastAPI(
@@ -24,7 +79,8 @@ app = FastAPI(
     ),
     docs_url="/docs",
     redoc_url="/redoc",
-    openapi_url="/openapi.json"
+    openapi_url="/openapi.json",
+    lifespan=lifespan
 )
 
 
