@@ -292,7 +292,11 @@ def generate_pdf_report(
     output_path: str,
     meter_id: str | None = None,
     emission_factor: float = 0.074,
-    thresholds: dict | None = None
+    thresholds: dict | None = None,
+    include_comparison: bool = False,
+    previous_start_date: str | None = None,
+    previous_end_date: str | None = None
+    
 ) -> str:
 
     # Generate report indicators
@@ -650,6 +654,77 @@ def generate_pdf_report(
                 styles["Normal"]
             )
         )
+
+    # Section 6: Period comparison
+    if include_comparison:
+
+        comparison = generate_comparison_summary(
+            data=data,
+            start_date=start_date,
+            end_date=end_date,
+            meter_id=meter_id,
+            emission_factor=emission_factor,
+            previous_start_date=previous_start_date,
+            previous_end_date=previous_end_date
+        )
+
+        previous = comparison["previous_period"]
+        current = comparison["current_period"]
+
+        elements.append(
+            Paragraph(
+                "06. Period Comparison",
+                styles["SectionTitle"]
+            )
+        )
+
+        elements.append(
+            Paragraph(
+                f"Previous period: "
+                f"{previous['start_date']} to "
+                f"{previous['end_date']}",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(
+            Paragraph(
+                f"Current period: "
+                f"{current['start_date']} to "
+                f"{current['end_date']}",
+                styles["Normal"]
+            )
+        )
+
+        elements.append(Spacer(1, 10))
+
+        elements.append(
+            create_comparison_table(comparison)
+        )
+
+        elements.append(Spacer(1, 8))
+
+        elements.append(
+            Paragraph(
+                "Percentage changes are calculated relative "
+                "to the previous period. N/A indicates an "
+                "undefined percentage change.",
+                styles["Normal"]
+            )
+        )
+
+        if (
+            current["total_readings"] !=
+            previous["total_readings"]
+        ):
+            elements.append(
+                Paragraph(
+                    "Warning: The periods contain different "
+                    "numbers of readings. Comparisons may "
+                    "be affected by incomplete data.",
+                    styles["Normal"]
+                )
+            )
 
     # Report methodology
     elements.append(
