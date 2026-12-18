@@ -512,12 +512,10 @@ class AnalysisService:
         if not readings:
             raise NoAnalysisReadingsError("No readings match this report scope")
         frame = await asyncio.to_thread(telemetry_to_dataframe, readings)
-        start_date = start.date()
-        end_date = end.date()
         kwargs = {
             "data": frame,
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": start,
+            "end_date": end,
             "output_path": output_path,
             "tariff_provider": self.adapter.tariff_provider,
             "carbon_provider": self.adapter.carbon_provider,

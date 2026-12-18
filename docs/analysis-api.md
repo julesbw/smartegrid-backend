@@ -6,13 +6,79 @@
 | --- | --- | --- |
 | `GET /api/v1/summary` | Existing aggregate energy summary for one optional meter or all meters in a range. Cost and emissions are nullable; `anomaly_count` remains null. | Returns the bounded query result; cost/emissions remain null if context is missing or incomplete. |
 | `POST /api/v1/analysis` | Typed, read-only Business Logic analysis and optional AI analysis for explicitly selected meters and a half-open range. | Returns per-meter status and coverage metadata. It never silently truncates input. |
+| `POST /api/v1/reports` | On-demand PDF or CSV download for explicitly selected meters and a half-open range. | Uses the same bounded persistent analysis service; requests over 10,000 readings are rejected. No report file is retained. |
 
-There is no HTTP endpoint for report downloads or notification delivery.
-CSV/PDF report generation exists as an on-demand internal service operation
-only. AI anomalies, spikes, wastage, profiles, recommendations, and AI alerts
-are exposed through `POST /api/v1/analysis` when an `ai_analysis_mode` is
-selected. Business Logic threshold alerts remain separate and must not be
-presented as AI findings.
+Notification delivery is not implemented. AI anomalies, spikes, wastage,
+profiles, recommendations, and AI alerts are exposed through
+`POST /api/v1/analysis` when an `ai_analysis_mode` is selected; they are not
+included in the initial downloadable report formats. Business Logic threshold
+alerts remain separate and must not be presented as AI findings.
+
+## Report download contract
+
+`POST /api/v1/reports` accepts JSON and returns a binary download. The request
+requires 1–10 distinct meter IDs, a naive ISO 8601 half-open `[start, end)`
+range, and `format` set to `pdf` or `csv`:
+
+~~~json
+{
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-02T00:00:00",
+  "format": "pdf"
+}
+~~~
+
+Dates support microseconds. Offset-bearing or `Z` timestamps are rejected;
+historical measurements are not assigned a timezone. The API rejects unknown
+meters and requests matching more than 10,000 readings across the complete
+meter selection. It does not silently truncate input.
+
+Success is `200` with `Content-Type: application/pdf` or `text/csv` and a
+server-generated `Content-Disposition: attachment` filename. The filename
+contains the requested start and end timestamps. The endpoint accepts no
+filesystem path. Generation uses a temporary directory, returns the bytes,
+then removes that directory; reports are not persisted.
+
+The PDF summarizes selected meters, the requested period, reading count,
+energy, solar generation, grid imports and exports, duration-weighted average
+power, highest observed meter power, persisted measurement intervals, and
+Business Logic threshold-alert count. The power values are calculated from
+persisted source readings: average power is weighted by each stored
+`interval_seconds`; peak power is the highest individual observed `power_w`,
+not a simultaneous site peak. The CSV contains the bounded selected telemetry
+rows and explicit row-level context columns. Cost and carbon values are blank
+in CSV and displayed as unavailable in PDF while providers are not configured;
+no values are inferred from precomputed dataset fields.
+
+The download endpoint returns `422` for malformed scope or no matching
+readings, `404` for an unknown meter, `409` if a paged repository detects a
+change during the read, and `413` when the request exceeds 10,000 readings.
+The `413` response is:
+
+~~~json
+{
+  "detail": {
+    "code": "analysis_reading_limit_exceeded",
+    "message": "Analysis matched 10001 readings; limit is 10000",
+    "max_readings": 10000,
+    "requested_readings": 10001
+  }
+}
+~~~
+
+Frontend clients should POST JSON, check for a successful status, and save the
+response as a Blob using the filename from `Content-Disposition`. Existing
+summary, analysis, telemetry, and WebSocket contracts are unchanged. The
+backend exposes `Content-Disposition` through CORS for configured frontend
+origins.
+
+Unknown meters return `404` with a string `detail`. Snapshot changes return
+`409` with `{"detail":{"code":"analysis_snapshot_changed","message":"..."}}`.
+Request validation returns `422` with FastAPI validation details; a valid
+request with no readings returns `422` with
+`{"detail":"No readings match this report scope"}`. Unexpected rendering or
+server failures return `500` without a report download.
 
 ## Request
 
@@ -122,13 +188,14 @@ requested range completely. Carbon fields use kg or tonnes CO2e and factors in
 kg CO2e/kWh; the entire carbon result is null without complete explicit factor
 coverage. Partial known values are never presented as complete totals.
 
-The default providers are absent. No local `smartegrid-data` checkout or
-`tariff_schedule.csv` / `carbon_emission_factors.csv` reference files were
-available in this workspace for verification. A tariff timezone, export
-compensation policy, and meter-to-region carbon coverage therefore remain
-unverified. No fallback rate, timezone, export rate, or carbon factor is
-inferred. Provider interfaces allow an operator with verified context to
-supply explicit values.
+The default providers are absent. The published data repository contains a
+synthetic [`tariff_schedule.csv`](https://github.com/Ayeesha002/smartegrid-data/blob/48c5eeaa99bb311ad4d74d159f2ceab257345d7d/reference_data/tariff_schedule.csv)
+and [`carbon_emission_factors_7d.csv`](https://github.com/Ayeesha002/smartegrid-data/blob/48c5eeaa99bb311ad4d74d159f2ceab257345d7d/reference_data/carbon_emission_factors_7d.csv).
+The tariff timezone and export compensation policy, and the meter-to-region
+carbon mapping, remain unspecified. The factors are marked synthetic and cover
+only a seven-day period. No fallback rate, timezone, export rate, or carbon
+factor is inferred. Provider interfaces allow an operator with verified
+context to supply explicit values.
 
 An empty range is HTTP 200 with root and per-meter status `empty`, zero counts,
 null measurement interval, empty interval list, zero energy totals, null cost

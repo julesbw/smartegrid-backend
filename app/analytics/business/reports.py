@@ -20,7 +20,11 @@ from reportlab.platypus import SimpleDocTemplate, Spacer, Table, TableStyle, Par
 from app.analytics.business.alerts import detect_threshold_alerts
 from app.analytics.business.carbon import calculate_carbon_analysis
 from app.analytics.business.cost import calculate_cost_analysis
-from app.analytics.business.energy import calculate_energy_summary
+from app.analytics.business.energy import (
+    calculate_energy_summary,
+    calculate_observed_peak_power,
+    calculate_time_weighted_average_power,
+)
 from app.analytics.business.providers import (
     CarbonProvider,
     MissingContextError,
@@ -44,6 +48,15 @@ def _parse_naive_date(value: str | date | datetime) -> date:
         return date.fromisoformat(value)
     except (TypeError, ValueError) as exc:
         raise ValueError("Invalid report date") from exc
+
+
+def _format_report_boundary(value: str | date | datetime) -> str:
+    if isinstance(value, datetime):
+        if value.tzinfo is not None and value.utcoffset() is not None:
+            raise ValueError("Report dates require an explicit timezone policy")
+        timespec = "microseconds" if value.microsecond else "seconds"
+        return value.isoformat(timespec=timespec)
+    return _parse_naive_date(value).isoformat()
 
 
 def filter_report_data(
@@ -114,12 +127,33 @@ def generate_report_summary(
     return {
         "reading_count": len(frame),
         "energy": energy,
+        "meter_ids": sorted(frame["meter_id"].astype(str).unique().tolist()),
+        "source_coverage_seconds": (
+            int(frame["interval_seconds"].sum())
+            if "interval_seconds" in frame.columns
+            else None
+        ),
+        "measurement_intervals_seconds": (
+            sorted(int(value) for value in frame["interval_seconds"].unique())
+            if "interval_seconds" in frame.columns
+            else []
+        ),
+        "average_power_w": (
+            calculate_time_weighted_average_power(frame)
+            if {"energy_kwh", "interval_seconds"}.issubset(frame.columns)
+            else None
+        ),
+        "observed_peak_power_w": (
+            calculate_observed_peak_power(frame)
+            if "power_w" in frame.columns
+            else None
+        ),
         "cost": cost,
         "carbon": carbon,
         "alerts": alerts,
         "meter_id": meter_id,
-        "start_date": str(_parse_naive_date(start_date)),
-        "end_date": str(_parse_naive_date(end_date)),
+        "start_date": _format_report_boundary(start_date),
+        "end_date": _format_report_boundary(end_date),
     }
 
 
@@ -245,10 +279,32 @@ def generate_pdf_report(
     carbon = summary["carbon"]
     rows = [
         ["Metric", "Value"],
+        ["Selected meters", ", ".join(summary["meter_ids"]) or "None"],
         ["Readings", str(summary["reading_count"])],
         ["Energy (kWh)", f"{energy['total_energy_kwh']:.6f}"],
+        ["Solar generation (kWh)", f"{energy['solar_generation_kwh']:.6f}"],
         ["Grid import (kWh)", f"{energy['grid_import_kwh']:.6f}"],
         ["Grid export (kWh)", f"{energy['grid_export_kwh']:.6f}"],
+        [
+            "Average power (W; duration-weighted)",
+            "Unavailable" if summary["average_power_w"] is None
+            else f"{summary['average_power_w']:.2f}",
+        ],
+        [
+            "Highest observed meter power (W)",
+            "Unavailable" if summary["observed_peak_power_w"] is None
+            else f"{summary['observed_peak_power_w']:.2f}",
+        ],
+        [
+            "Source duration summed across meters (seconds)",
+            "Unavailable" if summary["source_coverage_seconds"] is None
+            else str(summary["source_coverage_seconds"]),
+        ],
+        [
+            "Persisted measurement intervals (seconds)",
+            ", ".join(map(str, summary["measurement_intervals_seconds"]))
+            or "Unavailable",
+        ],
         [
             "Gross import cost (EUR)",
             "Unavailable" if cost is None else f"{cost.total_cost_eur:.4f}",
