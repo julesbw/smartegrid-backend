@@ -101,13 +101,15 @@ recovered through REST endpoints, especially `GET /api/v1/meters/latest` and
 
 ## Missing Values
 
-Analytical fields may contain null when their
-corresponding services have not produced a result.
+The telemetry projection keeps `tariff_band`, `estimated_cost_eur`,
+`grid_emissions_kg_co2e`, `anomaly`, and `anomaly_type` null. Business Logic
+threshold alerts and AI findings/alerts are returned separately through the
+analysis REST endpoint; they are not added to this event.
 
 ## Security
 
-Authentication and authorization requirements will
-be defined with the security team.
+Authentication and authorization are not implemented. Keep the prototype on
+a private development network.
 
 ## Frontend State Rules
 
@@ -118,17 +120,20 @@ same meter, the frontend must ignore it.
 
 ## Current Limitations
 
-- Telemetry storage is in memory and is lost on process restart.
+- Raw telemetry is persisted in the configured SQLite or PostgreSQL database
+  and survives backend restart. WebSocket connections and missed events are
+  not persisted or replayed.
 - The application must run with one FastAPI worker.
 - There is no event replay, cursor, or durable WebSocket backlog.
 - Authentication and authorization are not implemented.
-- Tariff, cost, emissions, and anomaly fields remain `null` until their
-  corresponding services are implemented.
+- Cost and emissions remain unavailable by default without verified context;
+  telemetry anomaly fields remain null because analysis is exposed separately.
 
 ## Implementation Status
 
 The `telemetry.updated` event is implemented and published after a valid
-reading is stored successfully. Duplicate readings are ignored.
+reading is committed successfully. Duplicate readings are ignored. MQTT QoS
+acknowledgement can precede that database commit.
 
 Additional event payloads will be defined with the
 corresponding service owners.

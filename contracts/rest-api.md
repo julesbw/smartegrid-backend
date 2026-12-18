@@ -116,8 +116,7 @@ Query parameters:
 | start     | datetime | Yes      |
 | end       | datetime | Yes      |
 
-If meter_id is omitted, the summary includes all
-authorized meters.
+If meter_id is omitted, the summary includes all configured meters.
 
 Response model: EnergySummary
 
@@ -215,18 +214,16 @@ limits and complete JSON response examples in
 
 ## Error Responses
 
-- 400: Invalid request.
-- 401: Authentication required.
-- 403: Insufficient permissions.
-- 404: Resource not found.
-- 422: Validation error.
-- 500: Internal server error.
-- 503: Service unavailable.
+Route-specific errors are listed with each endpoint. Analysis can return 404
+for unknown meters, 409 when a fallback repository detects a changed page
+count, 413 when the complete request exceeds the 10,000-reading limit, and
+422 for request or aggregation validation. Authentication is not implemented;
+clients must not expect 401 or 403 authorization responses.
 
 ## Security
 
-Authentication and authorization requirements
-will be coordinated with the security team.
+The academic prototype has no authentication or authorization. Keep it on a
+private development network and do not expose it publicly.
 
 ## Implementation Status
 

@@ -1,0 +1,4 @@
+-r requirements.txt
+
+# Test-only HTTP client used by the API integration tests.
+httpx==0.29.0

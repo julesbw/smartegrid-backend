@@ -11,10 +11,10 @@ analytical services.
 ## Architecture
 
 - MQTT: Device-to-backend communication.
-- REST API: Historical queries, aggregated metrics,
-  configuration, and management operations.
-- WebSockets: Real-time telemetry and notifications.
-- PostgreSQL: Central persistent data storage.
+- REST API: Historical queries, meter and energy summaries, and bounded
+  on-demand analytical results.
+- WebSockets: Real-time `telemetry.updated` events only.
+- Persistence: SQLite by default, with PostgreSQL also supported.
 - Python modules: Internal analytical services.
 
 ## General Conventions
@@ -24,7 +24,7 @@ analytical services.
 - API prefix: /api/v1.
 - WebSocket endpoint: /ws/live.
 - Datetime format: ISO 8601.
-- Target timezone: UTC (dataset timezone pending confirmation).
+- Measurement timezone: unconfirmed; historical timestamps remain naive.
 - Current historical measurement and query timestamps are naive; no timezone
   is assigned until the source timezone policy is confirmed.
 - Power: watts (W).
@@ -63,5 +63,7 @@ teams and reflected in the contract version.
 
 ## Status
 
-This contract is currently a draft pending cross-team
-validation.
+This contract describes the current academic prototype. Authentication,
+authorization, notification delivery, and public report downloads are not
+implemented. OpenAPI covers HTTP only; the WebSocket contract is documented
+separately.

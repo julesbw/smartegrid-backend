@@ -19,6 +19,9 @@ ENV/
 *.sqlite
 *.sqlite3
 
+# On-demand Business Logic report output
+generated_reports/
+
 # Test, type-checking and tooling caches
 .pytest_cache/
 .mypy_cache/

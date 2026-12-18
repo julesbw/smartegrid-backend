@@ -182,7 +182,7 @@ Units:
 | solar_generation_kwh | Solar generation represented by the observation in kWh. |
 | estimated_cost_eur | Estimated cost in euros, currently null. |
 | grid_emissions_kg_co2e | Grid emissions in kg CO2e, currently null. |
-| anomaly | 0, 1, or null; anomaly detection is not implemented. |
+| anomaly | null in the telemetry projection; AI findings are separate results from `POST /api/v1/analysis`. |
 
 #### Collection and summary responses
 

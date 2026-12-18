@@ -114,6 +114,11 @@ required context is absent, cost or carbon remains `None`. The cost result
 distinguishes gross grid-import cost, theoretical consumption cost, export
 revenue, and net electricity cost.
 
+The bundled CSV contains precomputed tariff, cost, emissions, and anomaly
+label columns, but the simulator only emits the telemetry fields in the
+versioned MQTT schema. The analysis service does not silently import those
+precomputed columns as provider context or AI labels.
+
 ## Alerts and reports
 
 Threshold alerts are separate from AI anomalies. Alert IDs are deterministic
@@ -139,8 +144,10 @@ The current service:
 5. Keeps derived results separate from raw telemetry persistence.
 6. Exposes on-demand CSV/PDF generation through the same analysis service.
 
-SQLAlchemy repositories and migrations are provided by the persistence
-implementation. Durable alert state, report-job storage, AI Engine integration,
-authentication, and report download endpoints remain outside this phase. The
-typed HTTP request, response, filters, limits, and error contracts are in
+SQLAlchemy repositories and migrations provide persistent raw telemetry.
+AI Engine integration is implemented as an optional adapter through the same
+bounded analysis service; it remains separate from Business Logic threshold
+alerts. Durable alert state, report-job storage, authentication, and report
+download endpoints remain outside this phase. The typed HTTP request,
+response, filters, limits, and error contracts are in
 [`analysis-api.md`](analysis-api.md).

@@ -1,9 +1,8 @@
 # SmartEGrid internal service interfaces
 
-Status: current backend service contract after persistence and Business Logic
-integration. These interfaces preserve the Phase 1 raw telemetry boundary and
-describe the active analytical service. AI Engine integration and analytical
-result persistence remain out of scope.
+Status: current backend service contract after persistence, Business Logic,
+and AI Engine integration. These interfaces preserve the Phase 1 raw telemetry
+boundary. Analytical result persistence remains out of scope.
 
 ## Responsibilities and data flow
 
@@ -255,7 +254,8 @@ duplicate lookup must never be used as a substitute for atomic persistence.
 
 ## Outstanding domain decisions
 
-The following decisions remain intentionally outside Phase 1:
+The following domain policies remain unspecified or fixed only as prototype
+behavior:
 
 - whether costs use total energy or grid import as the billable quantity;
 - tariff band boundaries, timezone, taxes, currency, export compensation, and
@@ -264,7 +264,8 @@ The following decisions remain intentionally outside Phase 1:
   exported energy;
 - occupancy aggregation semantics;
 - battery charge/discharge and state-of-charge aggregation semantics;
-- AI anomaly thresholds, severity vocabulary, and AI alert lifecycle;
+- Public configurability of AI anomaly thresholds, severity vocabulary, and
+  durable AI alert lifecycle;
 - recommendation persistence and acknowledgement behavior; and
 - the authoritative timezone policy for historical data.
 
@@ -274,5 +275,6 @@ The additive `POST /api/v1/analysis` contract and `interval_seconds` telemetry
 projection are documented in the checked-in OpenAPI artifact. Existing REST
 paths, required response fields, WebSocket event envelope, and raw telemetry
 semantics remain intact. Analytical results are not persisted. Report
-downloads, notification delivery, authentication, and AI recommendations are
-not exposed as endpoints.
+downloads, notification delivery, authentication, and authorization are not
+implemented. AI recommendations are available only in the typed analysis
+response; there are no standalone recommendation endpoints.
