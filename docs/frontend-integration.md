@@ -20,8 +20,9 @@ guide and in [contracts/websocket.md](../contracts/websocket.md).
 - Docker and Docker Compose for the local Mosquitto broker.
 - A browser-based frontend served from a configured CORS origin.
 
-The current backend uses in-memory telemetry storage and a shared in-memory
-WebSocket manager. Run exactly one FastAPI worker.
+Telemetry is stored in the configured SQLite database by default, or in
+PostgreSQL when `DATABASE_URL` selects it. WebSocket connections remain
+process-local, so run exactly one FastAPI worker.
 
 ### Install the backend
 
@@ -94,6 +95,7 @@ docker compose down
 | ENVIRONMENT | development | Backend configuration | Current environment label; no environment-specific behavior is implemented yet. |
 | MQTT_HOST | 127.0.0.1 | FastAPI consumer and simulator publisher | MQTT broker hostname or address. |
 | MQTT_PORT | 1883 | FastAPI consumer and simulator publisher | MQTT broker port. |
+| DATABASE_URL | sqlite+aiosqlite:///./data/smartegrid_runtime.db | FastAPI | Persistent SQLite or PostgreSQL async connection URL. Apply Alembic migrations before starting the API. |
 | CORS_ORIGINS | http://localhost:5173,http://127.0.0.1:5173 | FastAPI | Comma-separated browser origins permitted for REST requests. |
 | PUBLISH_INTERVAL | 5 | Simulator only | Seconds between simulator cycles; it does not change the dataset measurement interval. |
 
@@ -103,10 +105,9 @@ environment variables.
 
 ### Single-worker requirement
 
-Use --workers 1. Multiple workers would create separate in-memory telemetry
-repositories and separate WebSocket connection managers, causing inconsistent
-REST and live state. Persistence and cross-worker coordination are not
-implemented yet.
+Use --workers 1. Multiple workers would create separate MQTT consumers and
+WebSocket connection managers. Telemetry remains persistent in the shared
+database, but MQTT subscription and live event coordination are process-local.
 
 ## 2. REST API reference
 
@@ -484,6 +485,11 @@ Representative response:
 
 An empty valid interval returns reading_count: 0, total_energy_kwh: 0,
 total_solar_generation_kwh: 0, and null for average_power_w and peak_power_w.
+The default runtime has no verified tariff or carbon provider, so its summary
+cost and emissions fields remain null. With complete explicit providers,
+those summary fields contain totals calculated from the selected raw
+telemetry. See [the analysis API guide](analysis-api.md) for the typed,
+meter-scoped `POST /api/v1/analysis` operation and its limits and response.
 
 ### Error responses
 
@@ -494,6 +500,8 @@ The application currently exposes these practical error behaviors:
 | 400 | Invalid time range or timezone-aware filter | {"detail":"Invalid time range"} |
 | 404 | Unknown meter path | {"detail":"Meter not found"} |
 | 404 | Unknown meter_id in summary | {"detail":"Meter not found: M999"} |
+| 409 | Analysis paging detects a concurrent change | {"detail":{"code":"analysis_snapshot_changed","message":"..."}} |
+| 413 | Summary scope exceeds the bounded reading limit | {"detail":{"code":"analysis_reading_limit_exceeded","max_readings":10000,"requested_readings":N,"message":"..."}} |
 | 422 | Missing required query, malformed date-time, or invalid limit/offset | {"detail":[{"loc":["query","start"],"msg":"Field required","type":"missing"}]} |
 | 500 | Unexpected server failure | Framework/server error response; not a normal application contract. |
 
@@ -1111,8 +1119,9 @@ meter-time, and peak_power_w is the highest individual meter observation.
   row still represents its own dataset interval, currently 900 seconds.
 - The current dataset contains 10 meters, 672 rows per meter, and 6,720 rows
   across 672 simulation cycles.
-- Restarting the backend clears the in-memory telemetry repository and latest
-  readings.
+- Restarting the backend preserves telemetry in its configured database.
+  WebSocket connections close with the process; reconnect and refresh the
+  latest readings from REST.
 - Restarting only the simulator and replaying the same dataset while the
   backend remains running sends the same (meter_id, timestamp) keys. The
   repository deduplicates them, so they do not create additional stored rows
@@ -1120,15 +1129,19 @@ meter-time, and peak_power_w is the highest individual meter observation.
 
 ## 7. Current limitations
 
-- Telemetry storage is in memory; it is lost when the backend process stops.
+- SQLite and PostgreSQL persistence are available through the async
+  repositories and Alembic migrations.
 - The backend must run as one FastAPI worker.
-- There is no PostgreSQL/SQLite persistence or migration layer yet.
+- MQTT processing and WebSocket fan-out do not coordinate across workers.
 - There is no authentication or authorization yet.
 - WebSocket events are not replayed after a disconnect.
 - There is no WebSocket cursor, durable backlog, heartbeat, or event history.
-- tariff_band, estimated_cost_eur, grid_emissions_kg_co2e, anomaly,
-  anomaly_type, total_cost_eur, total_emissions_kg_co2e, and anomaly_count are
-  currently unavailable and remain null.
+- The processed-reading fields `tariff_band`, `estimated_cost_eur`, and
+  `grid_emissions_kg_co2e` remain null because raw telemetry is authoritative.
+  Summary cost and emissions are null by default until verified providers are
+  configured. `anomaly`, `anomaly_type`, and `anomaly_count` remain null; the
+  analysis API's Business Logic threshold alerts are separate from AI
+  anomalies.
 - The local CORS default allows http://localhost:5173 and
   http://127.0.0.1:5173. A remote frontend origin must be added to the backend
   CORS_ORIGINS setting.
@@ -1152,9 +1165,10 @@ broker is required:
   > contracts/openapi.json
 ~~~
 
-The generated document is OpenAPI 3.1.0 and includes the six HTTP endpoint
-paths plus their response schemas. WebSocket routes are not part of OpenAPI
-and remain documented in this file and contracts/websocket.md.
+The generated document is OpenAPI 3.1.0 and includes the existing REST paths
+plus `POST /api/v1/analysis` and its typed request, success, and error
+schemas. WebSocket routes are not part of OpenAPI and remain documented in
+this file and contracts/websocket.md.
 
 ## 9. Validation and contract risks
 
@@ -1169,14 +1183,17 @@ The following checks are used for this handoff:
 git diff --check
 ~~~
 
-The completed backend suite contains 56 tests, including REST route
-registration, manager lifecycle, MQTT-to-WebSocket publication, duplicate
-handling, out-of-order readings, slow-client isolation, reconnect-oriented
-cleanup, and pending ingestion shutdown.
+The backend regression suite covers REST route registration, manager
+lifecycle, MQTT-to-WebSocket publication, duplicate handling, out-of-order
+readings, slow-client isolation, reconnect-oriented cleanup, pending ingestion
+shutdown, persistent analysis, and API validation.
 
-The manually validated local replay produced 10 virtual meters, 672
-simulation cycles, 6,720 MQTT messages, and 6,720 stored readings. WebSocket
-events and REST queries were observed successfully during active ingestion.
+The Docker acceptance replay produced 10 virtual meters, 672 simulation
+cycles, 6,720 MQTT messages, and 6,720 stored readings at a paced publish
+interval. The count survived a backend restart. Replaying all messages again
+left the row count unchanged and emitted no duplicate WebSocket events. MQTT
+QoS acknowledgement can precede database commit, so clients should confirm
+completion using the persisted readings endpoint or database count.
 
 Frontend integration risks to keep visible:
 

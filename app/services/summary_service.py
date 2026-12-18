@@ -11,6 +11,7 @@ from app.repositories.meter_repository import (
 )
 
 from app.schemas.summary import EnergySummary
+from app.services.analysis_service import AnalysisService
 
 
 class MeterNotFoundError(Exception):
@@ -22,11 +23,16 @@ class EnergySummaryService:
     def __init__(
         self,
         telemetry_repository: TelemetryRepository,
-        meter_repository: MeterRepository
+        meter_repository: MeterRepository,
+        analysis_service: AnalysisService | None = None,
     ):
 
         self.telemetry_repository = telemetry_repository
         self.meter_repository = meter_repository
+        self.analysis_service = analysis_service or AnalysisService(
+            telemetry_repository=telemetry_repository,
+            meter_repository=meter_repository,
+        )
 
     async def get_summary(
         self,
@@ -62,14 +68,22 @@ class EnergySummaryService:
                     f"Meter not found: {meter_id}"
                 )
 
-        # Retrieve all matching readings.
-        readings = (
-            await self.telemetry_repository.get_all_readings(
-                meter_id=meter_id,
-                start=start,
-                end=end
+        # Query through the bounded meter-scoped analysis reader. This also
+        # supplies one consistent source set for optional contextual totals.
+        if meter_id is None:
+            meter_ids = tuple(
+                meter.meter_id
+                for meter in await self.meter_repository.get_all()
             )
+        else:
+            meter_ids = (meter_id,)
+
+        readings = (
+            await self.analysis_service.get_readings(meter_ids, start, end)
+            if meter_ids
+            else ()
         )
+        cost, carbon = await self.analysis_service.contextual_metrics(readings)
 
         reading_count = len(readings)
 
@@ -116,7 +130,9 @@ class EnergySummaryService:
             average_power_w=average_power,
             peak_power_w=peak_power,
             total_solar_generation_kwh=total_solar,
-            total_cost_eur=None,
-            total_emissions_kg_co2e=None,
+            total_cost_eur=(cost.total_cost_eur if cost is not None else None),
+            total_emissions_kg_co2e=(
+                carbon.carbon_emissions_kg_co2e if carbon is not None else None
+            ),
             anomaly_count=None
         )

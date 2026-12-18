@@ -1,6 +1,377 @@
 {
   "components": {
     "schemas": {
+      "AnalysisAlertResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "alert_type": {
+            "title": "Alert Type",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_type",
+          "severity",
+          "timestamp",
+          "message"
+        ],
+        "title": "AnalysisAlertResponse",
+        "type": "object"
+      },
+      "AnalysisErrorResponse": {
+        "description": "HTTP error envelope returned by the analysis endpoint.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/AnalysisLimitErrorDetail"
+              },
+              {
+                "$ref": "#/components/schemas/AnalysisSnapshotErrorDetail"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "AnalysisErrorResponse",
+        "type": "object"
+      },
+      "AnalysisLimitErrorDetail": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "max_readings": {
+            "title": "Max Readings",
+            "type": "integer"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "requested_readings": {
+            "title": "Requested Readings",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "max_readings",
+          "requested_readings"
+        ],
+        "title": "AnalysisLimitErrorDetail",
+        "type": "object"
+      },
+      "AnalysisRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "aggregation_interval_seconds": {
+            "exclusiveMinimum": 0.0,
+            "title": "Aggregation Interval Seconds",
+            "type": "integer"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "incomplete_window_policy": {
+            "$ref": "#/components/schemas/IncompleteWindowPolicy"
+          },
+          "meter_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Meter Ids",
+            "type": "array"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "meter_ids",
+          "start",
+          "end",
+          "aggregation_interval_seconds",
+          "incomplete_window_policy"
+        ],
+        "title": "AnalysisRequest",
+        "type": "object"
+      },
+      "AnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "aggregation_interval_seconds": {
+            "title": "Aggregation Interval Seconds",
+            "type": "integer"
+          },
+          "analyzed_reading_count": {
+            "minimum": 0.0,
+            "title": "Analyzed Reading Count",
+            "type": "integer"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "incomplete_window_policy": {
+            "$ref": "#/components/schemas/IncompleteWindowPolicy"
+          },
+          "meter_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Meter Ids",
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/MeterAnalysisResponse"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "source_reading_count": {
+            "minimum": 0.0,
+            "title": "Source Reading Count",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "meter_ids",
+          "start",
+          "end",
+          "aggregation_interval_seconds",
+          "incomplete_window_policy",
+          "source_reading_count",
+          "analyzed_reading_count",
+          "results"
+        ],
+        "title": "AnalysisResponse",
+        "type": "object"
+      },
+      "AnalysisSnapshotErrorDetail": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "AnalysisSnapshotErrorDetail",
+        "type": "object"
+      },
+      "CarbonAnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "carbon_emissions_kg_co2e": {
+            "title": "Carbon Emissions Kg Co2E",
+            "type": "number"
+          },
+          "carbon_emissions_tonnes_co2e": {
+            "title": "Carbon Emissions Tonnes Co2E",
+            "type": "number"
+          },
+          "emission_factor_kg_co2e_per_kwh": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emission Factor Kg Co2E Per Kwh"
+          },
+          "grid_import_kwh": {
+            "title": "Grid Import Kwh",
+            "type": "number"
+          },
+          "method": {
+            "title": "Method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grid_import_kwh",
+          "emission_factor_kg_co2e_per_kwh",
+          "carbon_emissions_kg_co2e",
+          "carbon_emissions_tonnes_co2e",
+          "method"
+        ],
+        "title": "CarbonAnalysisResponse",
+        "type": "object"
+      },
+      "CostAnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "energy_savings_eur": {
+            "title": "Energy Savings Eur",
+            "type": "number"
+          },
+          "export_revenue_eur": {
+            "title": "Export Revenue Eur",
+            "type": "number"
+          },
+          "net_cost_eur": {
+            "title": "Net Cost Eur",
+            "type": "number"
+          },
+          "off_peak_cost_eur": {
+            "title": "Off Peak Cost Eur",
+            "type": "number"
+          },
+          "off_peak_energy_kwh": {
+            "title": "Off Peak Energy Kwh",
+            "type": "number"
+          },
+          "peak_cost_eur": {
+            "title": "Peak Cost Eur",
+            "type": "number"
+          },
+          "peak_energy_kwh": {
+            "title": "Peak Energy Kwh",
+            "type": "number"
+          },
+          "savings_percentage": {
+            "title": "Savings Percentage",
+            "type": "number"
+          },
+          "theoretical_cost_eur": {
+            "title": "Theoretical Cost Eur",
+            "type": "number"
+          },
+          "total_cost_eur": {
+            "title": "Total Cost Eur",
+            "type": "number"
+          },
+          "weekend_cost_eur": {
+            "title": "Weekend Cost Eur",
+            "type": "number"
+          },
+          "weekend_energy_kwh": {
+            "title": "Weekend Energy Kwh",
+            "type": "number"
+          }
+        },
+        "required": [
+          "peak_energy_kwh",
+          "off_peak_energy_kwh",
+          "weekend_energy_kwh",
+          "peak_cost_eur",
+          "off_peak_cost_eur",
+          "weekend_cost_eur",
+          "total_cost_eur",
+          "theoretical_cost_eur",
+          "energy_savings_eur",
+          "savings_percentage",
+          "export_revenue_eur",
+          "net_cost_eur"
+        ],
+        "title": "CostAnalysisResponse",
+        "type": "object"
+      },
+      "EnergyAnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "battery_charge_kwh": {
+            "title": "Battery Charge Kwh",
+            "type": "number"
+          },
+          "battery_discharge_kwh": {
+            "title": "Battery Discharge Kwh",
+            "type": "number"
+          },
+          "grid_export_kwh": {
+            "title": "Grid Export Kwh",
+            "type": "number"
+          },
+          "grid_import_kwh": {
+            "title": "Grid Import Kwh",
+            "type": "number"
+          },
+          "net_grid_energy_kwh": {
+            "title": "Net Grid Energy Kwh",
+            "type": "number"
+          },
+          "solar_generation_kwh": {
+            "title": "Solar Generation Kwh",
+            "type": "number"
+          },
+          "total_energy_kwh": {
+            "title": "Total Energy Kwh",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total_energy_kwh",
+          "solar_generation_kwh",
+          "grid_import_kwh",
+          "grid_export_kwh",
+          "battery_charge_kwh",
+          "battery_discharge_kwh",
+          "net_grid_energy_kwh"
+        ],
+        "title": "EnergyAnalysisResponse",
+        "type": "object"
+      },
       "EnergySummary": {
         "properties": {
           "anomaly_count": {
@@ -141,6 +512,15 @@
         "title": "HealthResponse",
         "type": "object"
       },
+      "IncompleteWindowPolicy": {
+        "description": "Policy for an aggregation window with incomplete source data.",
+        "enum": [
+          "exclude",
+          "include_partial"
+        ],
+        "title": "IncompleteWindowPolicy",
+        "type": "string"
+      },
       "LatestReadingsResponse": {
         "properties": {
           "count": {
@@ -199,6 +579,66 @@
           "building_type"
         ],
         "title": "Meter",
+        "type": "object"
+      },
+      "MeterAnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AnalysisAlertResponse"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "analyzed_reading_count": {
+            "minimum": 0.0,
+            "title": "Analyzed Reading Count",
+            "type": "integer"
+          },
+          "carbon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CarbonAnalysisResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CostAnalysisResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "energy": {
+            "$ref": "#/components/schemas/EnergyAnalysisResponse"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "source_reading_count": {
+            "minimum": 0.0,
+            "title": "Source Reading Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "meter_id",
+          "source_reading_count",
+          "analyzed_reading_count",
+          "energy",
+          "cost",
+          "carbon",
+          "alerts"
+        ],
+        "title": "MeterAnalysisResponse",
         "type": "object"
       },
       "MeterListResponse": {
@@ -445,6 +885,77 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/analysis": {
+      "post": {
+        "operationId": "analyze_readings_api_v1_analysis_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown meter or no readings in the selected range"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Telemetry changed during a paged repository read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "The selected readings exceed the 10,000 row limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid request or unsupported analytical interval"
+          }
+        },
+        "summary": "Analyze a bounded selection of persistent telemetry",
+        "tags": [
+          "Analysis"
+        ]
+      }
+    },
     "/api/v1/meters": {
       "get": {
         "operationId": "get_meters_api_v1_meters_get",
@@ -686,6 +1197,46 @@
               }
             },
             "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Invalid summary range or meter scope"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Unknown meter"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "Telemetry changed during a paged repository read"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisErrorResponse"
+                }
+              }
+            },
+            "description": "The selected readings exceed the 10,000 row limit"
           },
           "422": {
             "content": {

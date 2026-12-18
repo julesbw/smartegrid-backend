@@ -19,6 +19,7 @@ from app.core.config import (
     BUILDING_METADATA_PATH,
 )
 
+from app.analytics.business.adapter import BusinessLogicAdapter
 from app.db.engine import create_database, require_migrated_schema
 from app.db.metadata import initialize_meter_metadata
 from app.repositories.sqlalchemy_meter_repository import SQLAlchemyMeterRepository
@@ -29,6 +30,7 @@ from app.repositories.sqlalchemy_telemetry_repository import (
 from app.mqtt.consumer import MQTTConsumer
 
 from app.services.telemetry_service import TelemetryService
+from app.services.analysis_service import AnalysisService
 
 from app.schemas.responses import HealthResponse
 
@@ -67,6 +69,21 @@ async def lifespan(app: FastAPI):
         telemetry_repository = SQLAlchemyTelemetryRepository(database.sessions)
         app.state.meter_repository = meter_repository
         app.state.telemetry_repository = telemetry_repository
+
+        # No tariff, export compensation, or meter-to-region policy is
+        # established yet. Explicit None providers keep financial and carbon
+        # calculations unavailable until a caller supplies verified context.
+        business_logic_adapter = BusinessLogicAdapter(
+            tariff_provider=None,
+            carbon_provider=None,
+            thresholds={},
+        )
+        analysis_service = AnalysisService(
+            telemetry_repository=telemetry_repository,
+            meter_repository=meter_repository,
+            adapter=business_logic_adapter,
+        )
+        app.state.analysis_service = analysis_service
 
         # Fail startup if metadata could not be loaded from the persistent store.
         await meter_repository.get_all()

@@ -1,4 +1,5 @@
 import asyncio
+import csv
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -280,6 +281,20 @@ class TestCalculationsAndAdapter(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(result.net_cost_eur, 0.095)
         self.assertAlmostEqual(result.theoretical_cost_eur, 0.125)
 
+    def test_export_without_explicit_compensation_keeps_cost_unavailable(self):
+        frame = pd.DataFrame([
+            make_reading(
+                energy_kwh=0.5,
+                grid_import_kwh=0.4,
+                grid_export_kwh=0.1,
+            ).model_dump()
+        ])
+        with self.assertRaises(MissingContextError):
+            calculate_cost_analysis(
+                frame,
+                StaticTariffProvider(TariffQuote("peak", 0.25)),
+            )
+
     def test_tariff_dataset_boundaries_are_explicit(self):
         first = make_reading(timestamp=datetime(2026, 1, 1, 6, 0))
         second = make_reading(timestamp=datetime(2026, 1, 1, 7, 0))
@@ -380,6 +395,27 @@ class TestReports(unittest.TestCase):
             self.assertTrue(csv_path.exists())
             self.assertTrue(pdf_path.exists())
             self.assertGreater(pdf_path.stat().st_size, 0)
+
+    def test_csv_report_leaves_unpriced_export_results_empty(self):
+        reading = make_reading(grid_export_kwh=0.1)
+        frame = pd.DataFrame([reading.model_dump()])
+        tariff = StaticTariffProvider(TariffQuote("off_peak", 0.18))
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.csv"
+            generate_csv_report(
+                frame,
+                "2026-01-01",
+                "2026-01-01",
+                path,
+                tariff_provider=tariff,
+            )
+            with path.open(newline="") as source:
+                row = next(csv.DictReader(source))
+
+        self.assertAlmostEqual(float(row["grid_cost_eur"]), reading.grid_import_kwh * 0.18)
+        self.assertEqual(row["export_revenue_eur"], "")
+        self.assertEqual(row["net_cost_eur"], "")
 
     def test_comparison_summary_uses_equal_non_overlapping_periods(self):
         frame = pd.DataFrame([

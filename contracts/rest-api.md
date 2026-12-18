@@ -127,6 +127,58 @@ individual meter power.
 Analytical values must remain null when their
 calculation is unavailable or incomplete.
 
+The summary reads from persistent raw telemetry through bounded meter and
+time-range queries. It is limited to 10 meters; invalid meter scope returns
+400. A match above 10,000 readings returns 413 with the same
+`analysis_reading_limit_exceeded` detail used by the analysis endpoint. A
+fallback repository that detects a concurrent count change returns 409.
+Complete verified tariff and carbon
+context may populate `total_cost_eur` and `total_emissions_kg_co2e`; both stay
+null when required context is unavailable or incomplete. `anomaly_count` stays
+null.
+
+## 7. On-demand Analysis
+
+POST /api/v1/analysis
+
+The request is a typed `AnalysisRequest`:
+
+~~~json
+{
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-02T00:00:00",
+  "aggregation_interval_seconds": 3600,
+  "incomplete_window_policy": "include_partial"
+}
+~~~
+
+All fields are required. Meter selection must contain 1–10 distinct known
+meters. `start` is inclusive and `end` exclusive; both timestamps must be
+naive because the source timezone has not been established. The interval is a
+positive number of seconds. The incomplete-window policy is `exclude` or
+`include_partial`.
+
+The request is read-only and selects persistent raw telemetry for the given
+meters and time range. It allows up to 10,000 matching readings across the
+whole request, processed in deterministic pages of up to 1,000. Larger
+requests are rejected without truncation. See
+[analysis-api.md](../docs/analysis-api.md) for aggregation semantics, units,
+response fields, context provider rules, and error response bodies.
+
+Response model: `AnalysisResponse`, containing per-meter energy, optional
+cost/carbon results, counts, and Business Logic threshold alerts. Cost and
+carbon are null when provider context is missing or incomplete. Alerts are
+distinct from AI anomaly results.
+
+Error responses:
+
+- 404: Unknown meter or no readings in range.
+- 409: The fallback paged repository detected concurrent change.
+- 413: Request-wide reading limit exceeded. The detail contains `code`,
+  `message`, `max_readings`, and `requested_readings`.
+- 422: Validation or analytical aggregation error.
+
 ## Error Responses
 
 - 400: Invalid request.
@@ -151,8 +203,12 @@ The initial REST API is implemented under the `/api/v1` prefix:
 - `GET /api/v1/meters/latest`
 - `GET /api/v1/readings`
 - `GET /api/v1/summary`
+- `POST /api/v1/analysis`
 
-The current implementation uses in-memory telemetry storage and does not yet
-provide authentication or persistent database storage.
+Telemetry is persisted through the configured SQLite or PostgreSQL
+repositories. Analytical costs and emissions remain unavailable by default
+until a caller supplies complete, verified provider context. The API does not
+provide authentication. OpenAPI is generated in `contracts/openapi.json` from
+the FastAPI runtime application.
 
 The contract requires cross-team validation.

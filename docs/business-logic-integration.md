@@ -1,7 +1,8 @@
 # Business Logic integration layer
 
-This document describes the isolated Business Logic integration added on
-`feature/analytics-integration`. The reusable calculations were adapted from
+This document records the Business Logic implementation added on
+`feature/analytics-integration` and its runtime integration on
+`feature/backend-consolidation`. The reusable calculations were adapted from
 Daniela's `origin/feature/business-logic` commit
 `9cd2f981be34f8fad9f3fe886a017ca74601457c` without importing that branch's
 backend infrastructure, dashboard, report worker, or public routes.
@@ -25,9 +26,11 @@ tuple[BusinessLogicResult, ...]
 ```
 
 The adapter implements the Phase 1 `BusinessLogicPort` shape without changing
-`app/contracts/analytics.py`. It is not imported by the MQTT consumer, FastAPI
-startup, REST endpoints, or WebSocket code. A future runtime service can inject
-the adapter after persistence and domain policies are available.
+`app/contracts/analytics.py`. FastAPI startup injects it into the bounded
+`AnalysisService`, which reads persistent telemetry for explicit meter/time
+scopes and exposes `POST /api/v1/analysis`. The adapter remains outside the
+MQTT consumer and WebSocket event path. See
+[`analysis-api.md`](analysis-api.md) for runtime and API behavior.
 
 The adapter uses `asyncio.to_thread` because the adapted calculations use
 pandas synchronously. No pandas-heavy work is performed in MQTT callbacks.
@@ -118,24 +121,26 @@ SHA-256 identities derived from meter, timestamp, and metric. The internal
 alert structure records `notification_sent=False`; no notification mechanism
 exists in this phase.
 
-CSV and PDF generation is provided by `reports.py`. It is an isolated function
-boundary and does not create durable jobs, persist alert state, or register
-download endpoints. PDF generation uses the locally installed ReportLab
-`5.1.3` package. The dependency file remains unchanged because dependency
-ownership belongs to the persistence implementation.
+CSV and PDF generation is provided by `reports.py` and is reachable through
+`AnalysisService.generate_report()` for an explicit on-demand request. It does
+not create durable jobs, persist alert state, or register download endpoints.
+PDF generation uses the direct `reportlab==5.1.3` dependency.
 
-## Future runtime integration
+## Runtime integration
 
-The future runtime integration should:
+The current service:
 
-1. Retrieve complete raw `TelemetryReading` records from the persistence port.
-2. Select an explicit aggregation policy and incomplete-window policy.
-3. Supply authoritative tariff and carbon providers.
-4. Invoke `BusinessLogicAdapter` through a background worker or service layer.
-5. Keep derived results separate from raw telemetry persistence.
-6. Extend public contracts only after deciding how to expose coverage, average
-   power, observed peak, alert IDs, and analytical provenance.
+1. Reads a complete, bounded raw `TelemetryReading` snapshot for selected
+   meters and a half-open time range.
+2. Applies the requested aggregation interval and incomplete-window policy.
+3. Accepts explicit tariff/carbon providers; the runtime defaults to no
+   provider until authoritative context is configured.
+4. Runs Business Logic calculations through `asyncio.to_thread`.
+5. Keeps derived results separate from raw telemetry persistence.
+6. Exposes on-demand CSV/PDF generation through the same analysis service.
 
-SQLAlchemy repositories, migrations, alert persistence, report-job storage,
-AI Engine integration, authentication, and public analytics endpoints remain
-outside this phase.
+SQLAlchemy repositories and migrations are provided by the persistence
+implementation. Durable alert state, report-job storage, AI Engine integration,
+authentication, and report download endpoints remain outside this phase. The
+typed HTTP request, response, filters, limits, and error contracts are in
+[`analysis-api.md`](analysis-api.md).

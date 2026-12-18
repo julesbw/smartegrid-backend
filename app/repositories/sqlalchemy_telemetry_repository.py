@@ -4,7 +4,12 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
+
 from app.db.models import TelemetryRecord
+from app.repositories.query_errors import (
+    QueryLimitExceededError,
+    QuerySnapshotChangedError,
+)
 from app.repositories.telemetry_repository import TelemetryRepository
 from app.schemas.telemetry import TelemetryReading
 
@@ -181,3 +186,77 @@ class SQLAlchemyTelemetryRepository(TelemetryRepository):
         async with self.sessions() as session:
             records = (await session.scalars(statement)).all()
             return [self._to_schema(record) for record in records]
+
+    async def get_analysis_readings_snapshot(
+        self,
+        meter_ids: tuple[str, ...],
+        start: datetime,
+        end: datetime,
+        *,
+        max_readings: int,
+        page_size: int,
+    ) -> list[TelemetryReading]:
+        """Read bounded pages from one database snapshot.
+
+        PostgreSQL uses REPEATABLE READ; SQLite explicitly begins a read
+        transaction so each page observes the same snapshot. Ordering is stable
+        by timestamp and meter ID, matching the repository query contract.
+        """
+
+        if not meter_ids:
+            raise ValueError("At least one meter is required")
+        if max_readings <= 0 or page_size <= 0:
+            raise ValueError("Invalid query limits")
+        self._validate_range(start, end)
+
+        table = TelemetryRecord.__table__
+        filters = (
+            table.c.meter_id.in_(meter_ids),
+            table.c.timestamp >= start,
+            table.c.timestamp < end,
+        )
+        engine = self.sessions.kw["bind"]
+        async with engine.connect() as connection:
+            if engine.dialect.name == "postgresql":
+                connection = await connection.execution_options(
+                    isolation_level="REPEATABLE READ"
+                )
+
+            async with connection.begin():
+                if engine.dialect.name == "sqlite":
+                    await connection.exec_driver_sql("BEGIN")
+
+                count = int(
+                    await connection.scalar(
+                        select(func.count()).select_from(table).where(*filters)
+                    )
+                    or 0
+                )
+                if count > max_readings:
+                    raise QueryLimitExceededError(count, max_readings)
+
+                readings: list[TelemetryReading] = []
+                for offset in range(0, count, page_size):
+                    result = await connection.execute(
+                        select(table)
+                        .where(*filters)
+                        .order_by(table.c.timestamp, table.c.meter_id)
+                        .limit(page_size)
+                        .offset(offset)
+                    )
+                    rows = result.mappings().all()
+                    readings.extend(
+                        TelemetryReading(
+                            **{
+                                field: row[field]
+                                for field in TelemetryReading.model_fields
+                            }
+                        )
+                        for row in rows
+                    )
+
+                if len(readings) != count:
+                    raise QuerySnapshotChangedError(
+                        "Analysis query changed within its database snapshot"
+                    )
+                return readings

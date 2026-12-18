@@ -1,0 +1,443 @@
+import asyncio
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI
+from sqlalchemy import insert
+
+from app.analytics.business.adapter import BusinessLogicAdapter
+from app.analytics.business.providers import (
+    CarbonQuote,
+    MappingCarbonProvider,
+    MappingTariffProvider,
+    TariffQuote,
+)
+from app.contracts.intervals import AggregationSpec
+from app.api.dependencies import get_analysis_service
+from app.api.v1.endpoints.analysis import router as analysis_router
+from app.core.config import BUILDING_METADATA_PATH
+from app.db.engine import create_database
+from app.db.metadata import initialize_meter_metadata
+from app.db.models import TelemetryRecord
+from app.repositories.sqlalchemy_meter_repository import SQLAlchemyMeterRepository
+from app.repositories.sqlalchemy_telemetry_repository import (
+    SQLAlchemyTelemetryRepository,
+)
+from app.schemas.telemetry import TelemetryReading
+from app.services.analysis_service import (
+    AnalysisService,
+    AnalysisTooLargeError,
+)
+from app.services.summary_service import EnergySummaryService
+from tests.test_telemetry_repository import create_reading
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run_migration(database_url: str) -> None:
+    environment = os.environ.copy()
+    environment["DATABASE_URL"] = database_url
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=ROOT,
+        env=environment,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
+class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory(
+            prefix="smartegrid-analysis-api-"
+        )
+        self.database_path = Path(self.temp_directory.name) / "analysis.db"
+        self.database_url = f"sqlite+aiosqlite:///{self.database_path}"
+        run_migration(self.database_url)
+        self.database = create_database(self.database_url)
+        await initialize_meter_metadata(
+            self.database.sessions, BUILDING_METADATA_PATH
+        )
+        self.meters = SQLAlchemyMeterRepository(self.database.sessions)
+        self.readings = SQLAlchemyTelemetryRepository(self.database.sessions)
+        self.service = AnalysisService(self.readings, self.meters)
+
+        self.app = FastAPI()
+        self.app.include_router(analysis_router, prefix="/api/v1")
+        self.app.dependency_overrides[get_analysis_service] = lambda: self.service
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=self.app),
+            base_url="http://test",
+        )
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        await self.database.dispose()
+        self.temp_directory.cleanup()
+
+    @staticmethod
+    def request_body(
+        meter_ids=("M001",),
+        start="2026-01-01T00:00:00",
+        end="2026-01-01T01:00:00",
+        interval=900,
+        policy="include_partial",
+    ):
+        return {
+            "meter_ids": list(meter_ids),
+            "start": start,
+            "end": end,
+            "aggregation_interval_seconds": interval,
+            "incomplete_window_policy": policy,
+        }
+
+    async def add_reading(self, meter_id="M001", timestamp="2026-01-01T00:00:00"):
+        reading = create_reading(meter_id=meter_id, timestamp=timestamp)
+        self.assertTrue(await self.readings.save(reading))
+        return reading
+
+    async def add_many(self, meter_id: str, count: int) -> None:
+        base = create_reading(meter_id=meter_id)
+        row = base.model_dump()
+        start = base.timestamp
+        rows = [
+            {
+                **row,
+                "timestamp": start + timedelta(minutes=15 * index),
+            }
+            for index in range(count)
+        ]
+        async with self.database.sessions() as session:
+            async with session.begin():
+                await session.execute(insert(TelemetryRecord), rows)
+
+    async def test_persistent_analysis_is_typed_meter_scoped_and_read_only(self):
+        await self.add_reading("M001", "2026-01-01T00:00:00")
+        await self.add_reading("M001", "2026-01-01T00:15:00")
+        await self.add_reading("M002", "2026-01-01T00:00:00")
+        await self.add_reading("M002", "2026-01-01T00:30:00")
+        await self.add_reading("M003", "2026-01-01T00:00:00")
+        before = await self.readings.count()
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                meter_ids=("M001", "M002"), end="2026-01-01T00:30:00"
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["source_reading_count"], 3)
+        self.assertEqual(body["analyzed_reading_count"], 3)
+        self.assertEqual([item["meter_id"] for item in body["results"]], ["M001", "M002"])
+        self.assertTrue(all(item["cost"] is None for item in body["results"]))
+        self.assertTrue(all(item["carbon"] is None for item in body["results"]))
+        self.assertTrue(all("anomaly" not in item for item in body["results"]))
+        self.assertEqual(await self.readings.count(), before)
+
+    async def test_explicit_provider_coverage_produces_cost_and_carbon_results(self):
+        first = await self.add_reading("M001", "2026-01-01T00:00:00")
+        second = await self.add_reading("M001", "2026-01-01T00:15:00")
+        keys = [
+            (reading.meter_id, reading.timestamp)
+            for reading in (first, second)
+        ]
+        adapter = BusinessLogicAdapter(
+            tariff_provider=MappingTariffProvider(
+                {key: TariffQuote("peak", 0.2, 0.05) for key in keys}
+            ),
+            carbon_provider=MappingCarbonProvider(
+                {key: CarbonQuote(factor_kg_co2e_per_kwh=0.4) for key in keys}
+            ),
+            thresholds={"power_w": 100},
+        )
+        self.service = AnalysisService(self.readings, self.meters, adapter=adapter)
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(end="2026-01-01T00:30:00"),
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()["results"][0]
+        self.assertIsNotNone(result["cost"])
+        self.assertIsNotNone(result["carbon"])
+        self.assertGreater(result["carbon"]["carbon_emissions_kg_co2e"], 0)
+        self.assertTrue(result["alerts"])
+        self.assertTrue(
+            all(alert["alert_type"].startswith("threshold_") for alert in result["alerts"])
+        )
+        self.assertNotIn("anomaly", result)
+
+    async def test_partial_provider_coverage_keeps_entire_result_null(self):
+        first = await self.add_reading("M001", "2026-01-01T00:00:00")
+        second = await self.add_reading("M001", "2026-01-01T00:15:00")
+        key = (first.meter_id, first.timestamp)
+        adapter = BusinessLogicAdapter(
+            tariff_provider=MappingTariffProvider(
+                {key: TariffQuote("peak", 0.2, 0.05)}
+            ),
+            carbon_provider=MappingCarbonProvider(
+                {key: CarbonQuote(factor_kg_co2e_per_kwh=0.4)}
+            ),
+        )
+        self.service = AnalysisService(self.readings, self.meters, adapter=adapter)
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(end="2026-01-01T00:30:00"),
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()["results"][0]
+        self.assertIsNone(result["cost"])
+        self.assertIsNone(result["carbon"])
+
+    async def test_export_without_compensation_policy_keeps_cost_null(self):
+        reading = create_reading()
+        reading.grid_export_kwh = 0.1
+        self.assertTrue(await self.readings.save(reading))
+        key = (reading.meter_id, reading.timestamp)
+        adapter = BusinessLogicAdapter(
+            tariff_provider=MappingTariffProvider(
+                {key: TariffQuote("peak", 0.2)}
+            ),
+            carbon_provider=MappingCarbonProvider(
+                {key: CarbonQuote(factor_kg_co2e_per_kwh=0.4)}
+            ),
+        )
+        self.service = AnalysisService(self.readings, self.meters, adapter=adapter)
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(end="2026-01-01T00:15:00"),
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(response.json()["results"][0]["cost"])
+        self.assertIsNotNone(response.json()["results"][0]["carbon"])
+
+    async def test_invalid_ranges_duplicate_ids_and_unknown_meters(self):
+        duplicate = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(meter_ids=("M001", "M001")),
+        )
+        self.assertEqual(duplicate.status_code, 422)
+
+        aware = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(start="2026-01-01T00:00:00Z"),
+        )
+        self.assertEqual(aware.status_code, 422)
+
+        reversed_range = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                start="2026-01-01T01:00:00", end="2026-01-01T00:00:00"
+            ),
+        )
+        self.assertEqual(reversed_range.status_code, 422)
+
+        await self.add_reading("M001", "2026-01-01T00:00:00")
+        unsupported_interval = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(),
+                "aggregation_interval_seconds": 10**400,
+            },
+        )
+        self.assertEqual(unsupported_interval.status_code, 422)
+
+        too_many_meters = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(meter_ids=tuple(f"M{i:03d}" for i in range(1, 12))),
+        )
+        self.assertEqual(too_many_meters.status_code, 422)
+
+        unknown = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(meter_ids=("M999",)),
+        )
+        self.assertEqual(unknown.status_code, 404)
+
+        no_data = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(start="2027-01-01T00:00:00", end="2027-01-01T01:00:00"),
+        )
+        self.assertEqual(no_data.status_code, 404)
+
+    async def test_paged_repository_change_returns_conflict_response(self):
+        class ChangingRepository:
+            calls = 0
+
+            async def count(self, meter_id=None, start=None, end=None):
+                self.calls += 1
+                return 1 if self.calls == 1 else 0
+
+            async def get_readings(self, **_kwargs):
+                return [create_reading()]
+
+        self.service = AnalysisService(ChangingRepository(), self.meters)
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(),
+        )
+
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(
+            response.json()["detail"]["code"], "analysis_snapshot_changed"
+        )
+
+    async def test_stable_paged_snapshot_and_oversize_rejection(self):
+        await self.add_many("M001", 1500)
+        readings = await self.service.get_readings(
+            ("M001",), datetime(2026, 1, 1), datetime(2026, 1, 16, 15)
+        )
+        self.assertEqual(len(readings), 1500)
+        self.assertEqual(readings[0].timestamp, datetime(2026, 1, 1))
+        self.assertEqual(readings[-1].timestamp, datetime(2026, 1, 16, 14, 45))
+
+        large_start = datetime(2026, 1, 1)
+        large_count = AnalysisService.MAX_READINGS + 1
+        await self.add_many("M002", large_count)
+        end = large_start + timedelta(minutes=15 * large_count)
+        with self.assertRaises(AnalysisTooLargeError) as error:
+            await self.service.get_readings(
+                ("M002",),
+                large_start,
+                end,
+            )
+        self.assertEqual(error.exception.count, large_count)
+        self.assertEqual(error.exception.limit, 10_000)
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                meter_ids=("M002",),
+                start=large_start.isoformat(),
+                end=end.isoformat(),
+            ),
+        )
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(
+            response.json()["detail"],
+            {
+                "code": "analysis_reading_limit_exceeded",
+                "message": "Analysis matched 10001 readings; limit is 10000",
+                "max_readings": 10_000,
+                "requested_readings": 10_001,
+            },
+        )
+
+    async def test_limit_is_applied_across_all_selected_meters(self):
+        class CountingRepository:
+            async def count(self, meter_id=None, start=None, end=None):
+                return 6000
+
+            async def get_readings(self, **_kwargs):
+                raise AssertionError("oversized input must be rejected before paging")
+
+        service = AnalysisService(CountingRepository(), self.meters)
+        with self.assertRaises(AnalysisTooLargeError) as error:
+            await service.get_readings(
+                ("M001", "M002"), datetime(2026, 1, 1), datetime(2026, 1, 2)
+            )
+        self.assertEqual(error.exception.count, 12_000)
+
+    async def test_analysis_and_report_generation_run_off_loop_and_do_not_mutate_raw(self):
+        reading = await self.add_reading("M001", "2026-01-01T00:00:00")
+
+        class ThreadCheckingAdapter(BusinessLogicAdapter):
+            analysis_thread = None
+
+            def _analyze_sync(self, request):
+                self.analysis_thread = threading.get_ident()
+                return super()._analyze_sync(request)
+
+        adapter = ThreadCheckingAdapter()
+        self.service = AnalysisService(self.readings, self.meters, adapter=adapter)
+        loop_thread = threading.get_ident()
+        analysis_task = asyncio.create_task(
+            self.service.analyze(
+                ("M001",),
+                datetime(2026, 1, 1),
+                datetime(2026, 1, 1, 0, 15),
+                AggregationSpec(900),
+            )
+        )
+        await asyncio.sleep(0)
+        outcome = await analysis_task
+        self.assertNotEqual(adapter.analysis_thread, loop_thread)
+        self.assertEqual(outcome.source_reading_count, 1)
+
+        output = Path(self.temp_directory.name) / "analysis.pdf"
+        before = await self.readings.count()
+        generated = await self.service.generate_report(
+            meter_ids=("M001",),
+            start=datetime(2026, 1, 1),
+            end=datetime(2026, 1, 1, 0, 15),
+            output_path=output,
+            format="pdf",
+        )
+        self.assertEqual(generated, str(output))
+        self.assertTrue(output.is_file())
+        self.assertGreater(output.stat().st_size, 0)
+        self.assertEqual(await self.readings.count(), before)
+        self.assertEqual(await self.readings.get_latest("M001"), reading)
+
+    async def test_summary_cost_and_emissions_require_complete_provider_context(self):
+        reading = await self.add_reading("M001", "2026-01-01T00:00:00")
+        key = (reading.meter_id, reading.timestamp)
+        adapter = BusinessLogicAdapter(
+            tariff_provider=MappingTariffProvider(
+                {key: TariffQuote("off_peak", 0.18, 0.04)}
+            ),
+            carbon_provider=MappingCarbonProvider(
+                {key: CarbonQuote(factor_kg_co2e_per_kwh=0.2)}
+            ),
+        )
+        service = AnalysisService(self.readings, self.meters, adapter=adapter)
+        summary_service = EnergySummaryService(
+            self.readings, self.meters, analysis_service=service
+        )
+
+        summary = await summary_service.get_summary(
+            meter_id="M001",
+            start=datetime(2026, 1, 1),
+            end=datetime(2026, 1, 1, 0, 15),
+        )
+        self.assertIsNotNone(summary.total_cost_eur)
+        self.assertIsNotNone(summary.total_emissions_kg_co2e)
+        self.assertIsNone(summary.anomaly_count)
+
+        incomplete = AnalysisService(
+            self.readings,
+            self.meters,
+            adapter=BusinessLogicAdapter(
+                tariff_provider=MappingTariffProvider({}),
+                carbon_provider=MappingCarbonProvider({}),
+            ),
+        )
+        unavailable = await EnergySummaryService(
+            self.readings, self.meters, analysis_service=incomplete
+        ).get_summary(
+            meter_id="M001",
+            start=datetime(2026, 1, 1),
+            end=datetime(2026, 1, 1, 0, 15),
+        )
+        self.assertIsNone(unavailable.total_cost_eur)
+        self.assertIsNone(unavailable.total_emissions_kg_co2e)
+
+
+if __name__ == "__main__":
+    unittest.main()

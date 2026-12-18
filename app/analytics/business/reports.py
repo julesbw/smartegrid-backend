@@ -148,10 +148,13 @@ def _row_cost_context(
         grid_cost.append(
             float(values["grid_import_kwh"]) * quote.import_rate_eur_per_kwh
         )
-        export_revenue.append(
-            float(values["grid_export_kwh"])
-            * (quote.export_rate_eur_per_kwh or 0.0)
-        )
+        exported = float(values["grid_export_kwh"])
+        if exported > 0 and quote.export_rate_eur_per_kwh is None:
+            export_revenue.append(None)
+        else:
+            export_revenue.append(
+                exported * (quote.export_rate_eur_per_kwh or 0.0)
+            )
 
     result["grid_cost_eur"] = grid_cost
     result["export_revenue_eur"] = export_revenue
