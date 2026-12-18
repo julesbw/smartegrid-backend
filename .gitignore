@@ -18,6 +18,11 @@ ENV/
 *.db
 *.sqlite
 *.sqlite3
+/.demo/
+
+# Checked-in immutable six-day demonstration template
+!data/demo_template.db
+!data/demo_template.db.sha256
 
 # On-demand Business Logic report output
 generated_reports/

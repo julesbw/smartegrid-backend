@@ -117,6 +117,52 @@ paced acceptance replay, use `PUBLISH_INTERVAL=0.05` on macOS/Linux or
 See the [quickstart](docs/quickstart.md) for all terminals, migrations, REST,
 WebSocket, and database options.
 
+## Repeatable live demo
+
+For a self-contained local presentation, clone the dashboard beside the
+backend repository. The launcher discovers that sibling automatically, uses
+the backend's `.venv`, and keeps its working database, logs, and PID files in
+the ignored `.demo/` directory.
+
+```bash
+git clone https://github.com/julesbw/smartegrid-backend.git
+git clone https://github.com/julesbw/smartegrid-dashboard.git ../smartegrid-dashboard
+cd smartegrid-dashboard
+npm install
+cd ../smartegrid-backend
+uv venv --python 3.14.8 .venv
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+./scripts/run_demo.sh reset
+```
+
+`reset` restores six validated days and starts the backend without replay.
+Use `./scripts/run_demo.sh start` when the presentation is ready to publish
+day seven. The default cycle cadence is five seconds; override it for a test
+run with `DEMO_PUBLISH_INTERVAL=0.05 ./scripts/run_demo.sh start`. The default
+local URLs are the dashboard at `http://127.0.0.1:5176/` and API docs at
+`http://127.0.0.1:18006/docs`.
+
+```bash
+./scripts/run_demo.sh status
+./scripts/run_demo.sh restart
+./scripts/run_demo.sh stop
+```
+
+The launcher starts or reuses a dedicated Mosquitto broker when Docker is
+available. If the dashboard dependencies are not installed, run `npm install`
+(or `npm ci`) in the dashboard repository. If `data/demo_template.db` is
+missing, recreate it from the committed CSV and metadata with:
+
+```bash
+.venv/bin/python scripts/create_demo_template.py
+```
+
+The builder applies the current Alembic schema, validates all source fields,
+and writes the immutable 5,760-reading template plus its checksum atomically.
+It refuses to overwrite an existing template unless `--force` is supplied.
+The launcher never resets databases outside `.demo/` (or an explicitly
+configured `DEMO_RUNTIME_DIR`).
+
 ## API and analysis
 
 - `GET /health`

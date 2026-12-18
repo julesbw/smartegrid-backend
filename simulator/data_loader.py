@@ -1,4 +1,5 @@
 
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
@@ -10,9 +11,44 @@ DATA_PATH = BASE_DIR / "data" / "energy_readings_7d.csv"
 
 class DataLoader:
 
-    def __init__(self, path=DATA_PATH):
+    def __init__(
+        self,
+        path=DATA_PATH,
+        start: datetime | str | None = None,
+        end: datetime | str | None = None,
+    ):
         self.path = Path(path)
+        self.start = self._parse_bound(start, "start")
+        self.end = self._parse_bound(end, "end")
+
+        if self.start is not None and self.end is not None and self.start >= self.end:
+            raise ValueError("Replay end must be after replay start")
+
         self.data = self._load()
+
+    @staticmethod
+    def _parse_bound(value, name):
+        if value is None or value == "":
+            return None
+
+        if isinstance(value, datetime):
+            parsed = value
+        elif isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value)
+            except ValueError as error:
+                raise ValueError(
+                    f"Replay {name} must be an ISO-8601 timestamp"
+                ) from error
+        else:
+            raise TypeError(f"Replay {name} must be a datetime or string")
+
+        if parsed.utcoffset() is not None:
+            raise ValueError(
+                f"Replay {name} must be timezone-naive"
+            )
+
+        return parsed
 
     def _load(self):
         if not self.path.is_file():
@@ -26,6 +62,15 @@ class DataLoader:
             df["timestamp"],
             errors="raise"
         )
+
+        if self.start is not None:
+            df = df[df["timestamp"] >= pd.Timestamp(self.start)]
+
+        if self.end is not None:
+            df = df[df["timestamp"] < pd.Timestamp(self.end)]
+
+        if df.empty:
+            raise ValueError("Replay window contains no readings")
 
         df = df.sort_values(
             ["meter_id", "timestamp"]

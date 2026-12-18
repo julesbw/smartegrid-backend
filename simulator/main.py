@@ -2,6 +2,8 @@
 import os
 import time
 
+from datetime import datetime
+
 from app.contracts.intervals import (
     DEFAULT_SIMULATOR_PUBLISH_INTERVAL_SECONDS
 )
@@ -23,6 +25,39 @@ SIMULATOR_PUBLISH_INTERVAL_SECONDS = float(
 PUBLISH_INTERVAL = SIMULATOR_PUBLISH_INTERVAL_SECONDS
 
 
+def replay_bounds_from_environment() -> tuple[datetime | None, datetime | None]:
+    """Return an optional naive, half-open dataset replay window.
+
+    ``REPLAY_START`` is inclusive and ``REPLAY_END`` is exclusive.  Leaving
+    both variables unset preserves the original complete-dataset replay.
+    """
+
+    start = os.getenv("REPLAY_START") or None
+    end = os.getenv("REPLAY_END") or None
+
+    def parse(value, name):
+        if value is None:
+            return None
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError as error:
+            raise ValueError(
+                f"{name} must be an ISO-8601 timestamp"
+            ) from error
+
+    parsed_start = parse(start, "REPLAY_START")
+    parsed_end = parse(end, "REPLAY_END")
+
+    if parsed_start is not None and parsed_start.utcoffset() is not None:
+        raise ValueError("REPLAY_START must be timezone-naive")
+    if parsed_end is not None and parsed_end.utcoffset() is not None:
+        raise ValueError("REPLAY_END must be timezone-naive")
+    if parsed_start is not None and parsed_end is not None and parsed_start >= parsed_end:
+        raise ValueError("REPLAY_END must be after REPLAY_START")
+
+    return parsed_start, parsed_end
+
+
 def main():
 
     if SIMULATOR_PUBLISH_INTERVAL_SECONDS <= 0:
@@ -34,8 +69,11 @@ def main():
     print("       SmartEGrid IoT Simulator")
     print("=" * 50)
 
-    # Load dataset
-    loader = DataLoader()
+    replay_start, replay_end = replay_bounds_from_environment()
+
+    # Load the complete dataset by default, or a bounded half-open window for
+    # staged demonstrations such as the six-day preload and live day replay.
+    loader = DataLoader(start=replay_start, end=replay_end)
 
     # Initialize virtual meters
     meters = [
@@ -62,6 +100,15 @@ def main():
             f"[Simulator] Publish interval: "
             f"{SIMULATOR_PUBLISH_INTERVAL_SECONDS} seconds"
         )
+
+        if replay_start is None and replay_end is None:
+            print("[Simulator] Replay window: complete dataset")
+        else:
+            print(
+                "[Simulator] Replay window: "
+                f"[{replay_start or 'dataset start'}, "
+                f"{replay_end or 'dataset end'})"
+            )
 
         print("[Simulator] Starting simulation")
 
