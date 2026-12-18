@@ -44,7 +44,20 @@ class AnalysisRequest(BaseModel):
     )
     analysis_mode: Literal["business_logic"] = Field(
         default="business_logic",
-        description="The only implemented analysis mode.",
+        description=(
+            "Business Logic analysis mode. Optional AI analysis is selected "
+            "independently with ai_analysis_mode."
+        ),
+    )
+    ai_analysis_mode: Literal["retrospective_batch", "live_causal"] | None = Field(
+        default=None,
+        description=(
+            "Optional AI Engine mode. retrospective_batch permits historical "
+            "profiles, sustained wastage classification, load shifting and "
+            "recommendations. live_causal returns chronological anomaly and "
+            "spike results only. AI requires a 3600-second analysis interval; "
+            "omitting or null skips AI analysis."
+        ),
     )
 
     @field_validator("meter_ids")
@@ -66,6 +79,13 @@ class AnalysisRequest(BaseModel):
                 )
         if self.start >= self.end:
             raise ValueError("Analysis start must be before end")
+        if (
+            self.ai_analysis_mode is not None
+            and self.aggregation_interval_seconds != 3600
+        ):
+            raise ValueError(
+                "AI analysis requires aggregation_interval_seconds=3600"
+            )
         return self
 
 
@@ -144,6 +164,293 @@ class AnalysisAlertResponse(BaseModel):
     action: str | None = None
 
 
+class AIAnalysisSummaryResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    total_readings: int = Field(
+        ge=0, description="Complete hourly observations evaluated by the AI Engine."
+    )
+    total_energy_kwh: float = Field(
+        ge=0, description="Energy across evaluated hourly observations, in kWh."
+    )
+    total_anomalies: int = Field(ge=0, description="Hourly anomaly findings.")
+    total_spikes: int = Field(ge=0, description="Hourly spike findings.")
+    abnormal_spikes: int = Field(ge=0)
+    normal_peaks: int = Field(ge=0)
+    wastage_events: int = Field(ge=0)
+    wastage_hours: int = Field(ge=0)
+    potential_wasted_kwh: float = Field(ge=0)
+    wastage_percentage: float = Field(ge=0)
+    total_alerts: int = Field(ge=0)
+    total_recommendations: int = Field(ge=0)
+
+
+class AIHourlyProfileResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    profile_id: str
+    meter_id: str
+    hour: int = Field(ge=0, le=23)
+    average_kwh: float = Field(ge=0, description="Average hourly energy, in kWh.")
+    median_kwh: float = Field(ge=0, description="Median hourly energy, in kWh.")
+    observations: int = Field(ge=0)
+    classification: Literal["PEAK", "LOW", "NORMAL"]
+
+
+class AIDailyTrendResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trend_id: str
+    meter_id: str
+    date: str
+    energy_kwh: float = Field(ge=0, description="Daily energy, in kWh.")
+
+
+class AIFindingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    finding_id: str
+    meter_id: str
+    finding_type: Literal["anomaly", "spike", "wastage"] = Field(
+        description="AI Engine finding type; threshold alerts are separate."
+    )
+    timestamp: datetime
+    energy_kwh: float = Field(ge=0, description="Observed hourly energy, in kWh.")
+
+
+class AIConsumptionTrendResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trend_id: str
+    meter_id: str
+    timestamp: datetime
+    energy_kwh: float = Field(ge=0, description="Observed hourly energy, in kWh.")
+    occupied: bool
+    baseline_kwh: float | None = Field(default=None, ge=0)
+    anomaly: bool
+    spike: bool
+    abnormal_spike: bool
+    wastage: bool
+    findings: list[AIFindingResponse]
+
+
+class AIRecommendationResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    recommendation_id: str
+    meter_id: str
+    category: str
+    priority: str
+    message: str
+    potential_savings_kwh: float | None = Field(
+        default=None, ge=0, description="Potential energy savings, in kWh."
+    )
+    peak_reduction_percentage: float | None = Field(
+        default=None, ge=0, description="Potential peak reduction, as a percent."
+    )
+
+
+class AIAlertResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    alert_id: str
+    meter_id: str
+    alert_source: Literal["ai_engine"] = Field(
+        default="ai_engine",
+        description="Marks this as an AI Engine alert, separate from threshold alerts.",
+    )
+    ai_analysis_mode: Literal["retrospective_batch", "live_causal"]
+    alert_type: str
+    severity: str
+    timestamp: datetime
+    message: str
+    action: str | None = None
+
+
+class AILoadShiftingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    scenario_id: str
+    meter_id: str
+    from_hour: int = Field(ge=0, le=23)
+    to_hour: int = Field(ge=0, le=23)
+    shifted_kwh: float = Field(ge=0)
+    original_peak: float = Field(ge=0)
+    new_peak: float = Field(ge=0)
+    peak_reduction: float = Field(ge=0)
+    reduction_percentage: float = Field(ge=0)
+    recommendation: str
+
+
+class AIAnalysisResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    result_id: str = Field(description="Stable content identity for this AI result.")
+    meter_id: str
+    ai_analysis_mode: Literal["retrospective_batch", "live_causal"] = Field(
+        description="Mode used for this meter's AI Engine analysis."
+    )
+    source_interval_seconds: int = Field(
+        gt=0, description="Persisted source measurement interval, in seconds."
+    )
+    analysis_interval_seconds: int = Field(
+        gt=0, description="AI analysis window duration, currently 3600 seconds."
+    )
+    source_reading_count: int = Field(
+        ge=0, description="Raw persisted readings selected for this meter."
+    )
+    complete_window_count: int = Field(
+        ge=0, description="Complete hourly observations evaluated by the AI Engine."
+    )
+    incomplete_window_count: int = Field(
+        ge=0, description="Incomplete aligned hourly windows excluded from AI input."
+    )
+    insufficient_history: bool = Field(
+        description=(
+            "True when there is no complete hourly input or no same-hour, "
+            "same-occupancy baseline could be established."
+        )
+    )
+    summary: AIAnalysisSummaryResponse
+    hourly_profile: list[AIHourlyProfileResponse]
+    daily_trends: list[AIDailyTrendResponse]
+    consumption_trends: list[AIConsumptionTrendResponse]
+    load_shifting: AILoadShiftingResponse | None
+    recommendations: list[AIRecommendationResponse]
+    alerts: list[AIAlertResponse]
+
+    @classmethod
+    def from_execution(cls, execution) -> "AIAnalysisResponse":
+        result_id = execution.result_id
+        result = execution.result
+        return cls(
+            result_id=result_id,
+            meter_id=execution.meter_id,
+            ai_analysis_mode=execution.mode.value,
+            source_interval_seconds=execution.source_interval_seconds,
+            analysis_interval_seconds=execution.analysis_interval_seconds,
+            source_reading_count=execution.source_reading_count,
+            complete_window_count=execution.complete_window_count,
+            incomplete_window_count=execution.incomplete_window_count,
+            insufficient_history=execution.insufficient_history,
+            summary=AIAnalysisSummaryResponse(**asdict(result.summary)),
+            hourly_profile=[
+                AIHourlyProfileResponse(
+                    profile_id=_stable_id(
+                        {"result_id": result_id, "hour": item.hour}
+                    ),
+                    meter_id=execution.meter_id,
+                    **asdict(item),
+                )
+                for item in result.hourly_profile
+            ],
+            daily_trends=[
+                AIDailyTrendResponse(
+                    trend_id=_stable_id(
+                        {"result_id": result_id, "date": item.date}
+                    ),
+                    meter_id=execution.meter_id,
+                    **asdict(item),
+                )
+                for item in result.daily_trends
+            ],
+            consumption_trends=[
+                _ai_consumption_trend_response(execution, item)
+                for item in result.consumption_trends
+            ],
+            load_shifting=(
+                AILoadShiftingResponse(
+                    scenario_id=_stable_id(
+                        {"result_id": result_id, "scenario": asdict(result.load_shifting)}
+                    ),
+                    meter_id=execution.meter_id,
+                    **asdict(result.load_shifting),
+                )
+                if result.load_shifting is not None
+                else None
+            ),
+            recommendations=[
+                AIRecommendationResponse(
+                    recommendation_id=_stable_id(
+                        {
+                            "result_id": result_id,
+                            "index": index,
+                            "recommendation": asdict(item),
+                        }
+                    ),
+                    meter_id=execution.meter_id,
+                    **asdict(item),
+                )
+                for index, item in enumerate(result.recommendations)
+            ],
+            alerts=[
+                AIAlertResponse(
+                    alert_id=_stable_id(
+                        {
+                            "engine_alert_id": execution.alert_ids[index],
+                            "result_id": result_id,
+                            "ai_analysis_mode": execution.mode.value,
+                        }
+                    ),
+                    meter_id=execution.meter_id,
+                    ai_analysis_mode=execution.mode.value,
+                    **asdict(item),
+                )
+                for index, item in enumerate(result.alerts)
+            ],
+        )
+
+
+def _ai_consumption_trend_response(
+    execution,
+    item,
+) -> AIConsumptionTrendResponse:
+    result_id = execution.result_id
+    finding_types = []
+    if item.anomaly:
+        finding_types.append("anomaly")
+    if item.spike:
+        finding_types.append("spike")
+    if item.wastage:
+        finding_types.append("wastage")
+    findings = [
+        AIFindingResponse(
+            finding_id=_stable_id(
+                {
+                    "result_id": result_id,
+                    "meter_id": execution.meter_id,
+                    "timestamp": item.timestamp,
+                    "finding_type": finding_type,
+                }
+            ),
+            meter_id=execution.meter_id,
+            finding_type=finding_type,
+            timestamp=item.timestamp,
+            energy_kwh=item.energy_kwh,
+        )
+        for finding_type in finding_types
+    ]
+    return AIConsumptionTrendResponse(
+        trend_id=_stable_id(
+            {
+                "result_id": result_id,
+                "meter_id": execution.meter_id,
+                "timestamp": item.timestamp,
+            }
+        ),
+        meter_id=execution.meter_id,
+        timestamp=item.timestamp,
+        energy_kwh=item.energy_kwh,
+        occupied=item.occupied,
+        baseline_kwh=item.baseline,
+        anomaly=item.anomaly,
+        spike=item.spike,
+        abnormal_spike=item.abnormal_spike,
+        wastage=item.wastage,
+        findings=findings,
+    )
+
+
 class MeterAnalysisResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -200,7 +507,23 @@ class MeterAnalysisResponse(BaseModel):
         "insufficient_history",
         "empty",
     ]
-    alerts: list[AnalysisAlertResponse]
+    ai_status: Literal[
+        "not_requested",
+        "complete",
+        "incomplete_coverage",
+        "insufficient_history",
+        "empty",
+        "unavailable_context",
+    ]
+    ai_status_reason: str | None = Field(
+        description="Stable context error code when ai_status is unavailable_context."
+    )
+    ai_analysis: AIAnalysisResponse | None = Field(
+        description="Typed per-meter AI result, null when not requested or unavailable."
+    )
+    alerts: list[AnalysisAlertResponse] = Field(
+        description="Business Logic threshold alerts only; AI alerts are nested under ai_analysis."
+    )
 
 
 class AnalysisResponse(BaseModel):
@@ -211,6 +534,9 @@ class AnalysisResponse(BaseModel):
     )
     analysis_mode: Literal["business_logic"] = Field(
         description="Mode used to produce this response."
+    )
+    ai_analysis_mode: Literal["retrospective_batch", "live_causal"] | None = Field(
+        description="Selected AI Engine mode, or null when AI analysis was not requested."
     )
     analysis_status: Literal["complete", "partial", "empty"]
     meter_ids: list[str]
@@ -233,11 +559,21 @@ class AnalysisResponse(BaseModel):
             result_payloads[result.meter_id] = {
                 "metadata": asdict(metadata),
                 "result": asdict(result),
+                "ai_status": outcome.ai_status_by_meter[result.meter_id],
+                "ai_status_reason": outcome.ai_context_error_by_meter[
+                    result.meter_id
+                ],
+                "ai_execution": (
+                    asdict(outcome.ai_results_by_meter[result.meter_id])
+                    if result.meter_id in outcome.ai_results_by_meter
+                    else None
+                ),
             }
 
         analysis_id = _stable_id(
             {
                 "analysis_mode": outcome.analysis_mode,
+                "ai_analysis_mode": outcome.ai_analysis_mode,
                 "analysis_status": outcome.analysis_status,
                 "meter_ids": sorted(outcome.meter_ids),
                 "start": outcome.start,
@@ -304,6 +640,17 @@ class AnalysisResponse(BaseModel):
                         else None
                     ),
                     carbon_status=metadata.carbon_status,
+                    ai_status=outcome.ai_status_by_meter[result.meter_id],
+                    ai_status_reason=outcome.ai_context_error_by_meter[
+                        result.meter_id
+                    ],
+                    ai_analysis=(
+                        AIAnalysisResponse.from_execution(
+                            outcome.ai_results_by_meter[result.meter_id]
+                        )
+                        if result.meter_id in outcome.ai_results_by_meter
+                        else None
+                    ),
                     alerts=[
                         AnalysisAlertResponse(
                             alert_id=deterministic_alert_id(
@@ -323,6 +670,7 @@ class AnalysisResponse(BaseModel):
         return cls(
             analysis_id=analysis_id,
             analysis_mode=outcome.analysis_mode,
+            ai_analysis_mode=outcome.ai_analysis_mode,
             analysis_status=outcome.analysis_status,
             meter_ids=list(outcome.meter_ids),
             start=outcome.start,

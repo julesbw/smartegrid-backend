@@ -4,9 +4,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 from fastapi import FastAPI
@@ -111,6 +113,28 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await self.readings.save(reading))
         return reading
 
+    async def add_ai_hourly_reading(
+        self,
+        meter_id: str,
+        timestamp: datetime,
+        energy_kwh: float,
+        occupancy: int | None,
+    ):
+        reading = create_reading(
+            meter_id=meter_id,
+            timestamp=timestamp.isoformat(),
+            power_w=energy_kwh * 1000,
+        ).model_copy(
+            update={
+                "interval_seconds": 3600,
+                "energy_kwh": energy_kwh,
+                "grid_import_kwh": energy_kwh,
+                "occupancy": occupancy,
+            }
+        )
+        self.assertTrue(await self.readings.save(reading))
+        return reading
+
     async def add_many(self, meter_id: str, count: int) -> None:
         base = create_reading(meter_id=meter_id)
         row = base.model_dump()
@@ -159,6 +183,259 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
             body["results"][0]["cost_status"], "unavailable_context"
         )
         self.assertEqual(await self.readings.count(), before)
+
+    async def test_persistent_ai_analysis_exposes_typed_modes_findings_and_ids(self):
+        start = datetime(2026, 1, 1)
+        for day in range(4):
+            for hour in range(2):
+                timestamp = start + timedelta(days=day, hours=hour)
+                await self.add_ai_hourly_reading(
+                    "M001",
+                    timestamp,
+                    10.0 if day == 3 and hour == 1 else 1.0,
+                    occupancy=1,
+                )
+                await self.add_ai_hourly_reading(
+                    "M002",
+                    timestamp,
+                    10.0 if day == 3 else 1.0,
+                    occupancy=0,
+                )
+        before = await self.readings.count()
+        self.service = AnalysisService(
+            self.readings,
+            self.meters,
+            adapter=BusinessLogicAdapter(thresholds={"power_w": 5000}),
+        )
+        request = self.request_body(
+            meter_ids=("M001", "M002"),
+            start="2026-01-01T00:00:00",
+            end="2026-01-05T00:00:00",
+            interval=3600,
+            policy="include_partial",
+        )
+        request["ai_analysis_mode"] = "retrospective_batch"
+
+        response = await self.client.post("/api/v1/analysis", json=request)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["analysis_mode"], "business_logic")
+        self.assertEqual(body["ai_analysis_mode"], "retrospective_batch")
+        self.assertEqual(body["analysis_status"], "partial")
+        self.assertEqual(
+            [item["ai_status"] for item in body["results"]],
+            ["incomplete_coverage", "incomplete_coverage"],
+        )
+
+        occupied = body["results"][0]
+        occupied_ai = occupied["ai_analysis"]
+        self.assertEqual(occupied_ai["meter_id"], "M001")
+        self.assertEqual(occupied_ai["ai_analysis_mode"], "retrospective_batch")
+        self.assertEqual(occupied_ai["source_reading_count"], 8)
+        self.assertTrue(occupied_ai["hourly_profile"])
+        self.assertTrue(
+            all(item["meter_id"] == "M001" for item in occupied_ai["hourly_profile"])
+        )
+        self.assertTrue(
+            any(
+                finding["finding_type"] == "spike"
+                for trend in occupied_ai["consumption_trends"]
+                for finding in trend["findings"]
+            )
+        )
+        self.assertTrue(occupied["alerts"])
+        self.assertTrue(
+            all(
+                alert["alert_source"] == "business_logic_threshold"
+                for alert in occupied["alerts"]
+            )
+        )
+        self.assertTrue(occupied_ai["alerts"])
+        self.assertTrue(
+            all(
+                alert["alert_source"] == "ai_engine"
+                and alert["meter_id"] == "M001"
+                for alert in occupied_ai["alerts"]
+            )
+        )
+        self.assertTrue(occupied_ai["recommendations"])
+        self.assertTrue(
+            all(
+                item["recommendation_id"] and item["meter_id"] == "M001"
+                for item in occupied_ai["recommendations"]
+            )
+        )
+
+        unoccupied = body["results"][1]["ai_analysis"]
+        self.assertGreater(unoccupied["summary"]["wastage_events"], 0)
+        self.assertTrue(any(item["wastage"] for item in unoccupied["consumption_trends"]))
+        self.assertTrue(
+            any(item["category"] == "Energy Wastage" for item in unoccupied["recommendations"])
+        )
+
+        repeated = await self.client.post("/api/v1/analysis", json=request)
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        repeated_occupied = repeated.json()["results"][0]["ai_analysis"]
+        self.assertEqual(repeated.json()["analysis_id"], body["analysis_id"])
+        self.assertEqual(repeated_occupied["result_id"], occupied_ai["result_id"])
+        self.assertEqual(
+            [item["finding_id"] for trend in repeated_occupied["consumption_trends"] for item in trend["findings"]],
+            [item["finding_id"] for trend in occupied_ai["consumption_trends"] for item in trend["findings"]],
+        )
+
+        live_request = {**request, "ai_analysis_mode": "live_causal"}
+        live = await self.client.post("/api/v1/analysis", json=live_request)
+        self.assertEqual(live.status_code, 200, live.text)
+        self.assertEqual(live.json()["analysis_mode"], "business_logic")
+        self.assertEqual(live.json()["ai_analysis_mode"], "live_causal")
+        live_ai = live.json()["results"][1]["ai_analysis"]
+        self.assertEqual(live_ai["hourly_profile"], [])
+        self.assertIsNone(live_ai["load_shifting"])
+        self.assertEqual(live_ai["recommendations"], [])
+        self.assertFalse(any(item["wastage"] for item in live_ai["consumption_trends"]))
+        self.assertEqual(await self.readings.count(), before)
+
+    async def test_ai_analysis_states_cover_empty_history_and_unavailable_context(self):
+        empty = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(
+                    start="2027-01-01T00:00:00",
+                    end="2027-01-01T01:00:00",
+                    interval=3600,
+                ),
+                "ai_analysis_mode": "retrospective_batch",
+            },
+        )
+        self.assertEqual(empty.status_code, 200, empty.text)
+        empty_result = empty.json()["results"][0]
+        self.assertEqual(empty_result["ai_status"], "empty")
+        self.assertIsNone(empty_result["ai_analysis"])
+
+        for hour in range(96):
+            await self.add_ai_hourly_reading(
+                "M003",
+                datetime(2026, 1, 1) + timedelta(hours=hour),
+                1.0,
+                occupancy=1,
+            )
+        complete = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(
+                    meter_ids=("M003",),
+                    start="2026-01-01T00:00:00",
+                    end="2026-01-05T00:00:00",
+                    interval=3600,
+                ),
+                "ai_analysis_mode": "retrospective_batch",
+            },
+        )
+        self.assertEqual(complete.status_code, 200, complete.text)
+        complete_result = complete.json()["results"][0]
+        self.assertEqual(complete_result["analysis_status"], "complete")
+        self.assertEqual(complete_result["ai_status"], "complete")
+        self.assertEqual(
+            complete_result["ai_analysis"]["complete_window_count"], 96
+        )
+
+        await self.add_ai_hourly_reading(
+            "M001", datetime(2026, 1, 1), 1.0, occupancy=1
+        )
+        insufficient = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(
+                    start="2026-01-01T00:00:00",
+                    end="2026-01-01T01:00:00",
+                    interval=3600,
+                ),
+                "ai_analysis_mode": "retrospective_batch",
+            },
+        )
+        self.assertEqual(insufficient.status_code, 200, insufficient.text)
+        insufficient_result = insufficient.json()["results"][0]
+        self.assertEqual(insufficient_result["ai_status"], "insufficient_history")
+        self.assertTrue(insufficient_result["ai_analysis"]["insufficient_history"])
+        self.assertEqual(
+            insufficient_result["ai_analysis"]["recommendations"][0]["category"],
+            "Insufficient Data",
+        )
+
+        unsupported_interval = create_reading(
+            meter_id="M002",
+            timestamp="2026-01-01T00:00:00",
+        ).model_copy(update={"interval_seconds": 1800})
+        self.assertTrue(await self.readings.save(unsupported_interval))
+        unavailable = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(
+                    meter_ids=("M002",),
+                    start="2026-01-01T00:00:00",
+                    end="2026-01-01T01:00:00",
+                    interval=3600,
+                ),
+                "ai_analysis_mode": "retrospective_batch",
+            },
+        )
+        self.assertEqual(unavailable.status_code, 200, unavailable.text)
+        unavailable_result = unavailable.json()["results"][0]
+        self.assertEqual(unavailable_result["ai_status"], "unavailable_context")
+        self.assertEqual(
+            unavailable_result["ai_status_reason"],
+            "unsupported_measurement_interval",
+        )
+        self.assertIsNone(unavailable_result["ai_analysis"])
+
+        wrong_interval = await self.client.post(
+            "/api/v1/analysis",
+            json={
+                **self.request_body(interval=900),
+                "ai_analysis_mode": "retrospective_batch",
+            },
+        )
+        self.assertEqual(wrong_interval.status_code, 422)
+
+    async def test_ai_execution_does_not_block_the_event_loop(self):
+        for hour in range(4):
+            await self.add_ai_hourly_reading(
+                "M001",
+                datetime(2026, 1, 1) + timedelta(hours=hour),
+                1.0,
+                occupancy=1,
+            )
+
+        from app.analytics.ai.adapter import analyze_hourly
+
+        def slow_engine(*args, **kwargs):
+            time.sleep(0.05)
+            return analyze_hourly(*args, **kwargs)
+
+        request = {
+            **self.request_body(
+                start="2026-01-01T00:00:00",
+                end="2026-01-01T04:00:00",
+                interval=3600,
+            ),
+            "ai_analysis_mode": "live_causal",
+        }
+        with patch(
+            "app.analytics.ai.adapter.analyze_hourly",
+            side_effect=slow_engine,
+        ):
+            task = asyncio.create_task(
+                self.client.post("/api/v1/analysis", json=request)
+            )
+            loop_ticks = 0
+            while not task.done():
+                loop_ticks += 1
+                await asyncio.sleep(0.005)
+            response = await task
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertGreaterEqual(loop_ticks, 3)
 
     async def test_rest_readings_and_latest_expose_persisted_measurement_interval(self):
         reading = create_reading(timestamp="2026-01-01T00:00:00")

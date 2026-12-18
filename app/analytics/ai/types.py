@@ -27,6 +27,8 @@ class AIInputBatch:
 
     meter_id: str
     frame: object
+    start: datetime
+    end: datetime
     source_interval_seconds: int
     analysis_interval_seconds: int
     source_reading_count: int
@@ -66,6 +68,7 @@ class AIExecution:
     mode: AIAnalysisMode
     source_interval_seconds: int
     analysis_interval_seconds: int
+    source_reading_count: int
     complete_window_count: int
     incomplete_window_count: int
     insufficient_history: bool

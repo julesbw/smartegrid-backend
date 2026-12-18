@@ -49,21 +49,25 @@ class AIEngineAdapter:
     async def analyze_with_evidence(
         self,
         request: AnalyticsRequest,
+        *,
+        mode: AIAnalysisMode | None = None,
     ) -> tuple[AIExecution, ...]:
         """Internal integration path retaining identity and coverage evidence."""
 
         return await asyncio.to_thread(
             self._analyze_with_evidence_sync,
             request,
+            mode or self.mode,
         )
 
     def _analyze_with_evidence_sync(
         self,
         request: AnalyticsRequest,
+        mode: AIAnalysisMode,
     ) -> tuple[AIExecution, ...]:
         batches = map_request_to_hourly_batches(request)
         return tuple(
-            self._execute_batch(batch, request.flexible_load_kwh)
+            self._execute_batch(batch, request.flexible_load_kwh, mode)
             for batch in batches
         )
 
@@ -71,33 +75,41 @@ class AIEngineAdapter:
         self,
         batch: AIInputBatch,
         flexible_load: float,
+        mode: AIAnalysisMode,
     ) -> AIExecution:
         if batch.complete_window_count == 0:
             result = _insufficient_result(batch)
             internal_alerts = ()
+            has_established_baseline = False
         else:
             output = analyze_hourly(
                 batch.frame,
                 meter_id=batch.meter_id,
                 flexible_load=flexible_load,
-                mode=self.mode,
+                mode=mode,
             )
             result = _map_engine_output(
                 batch,
                 output,
             )
             internal_alerts = output.alerts
+            has_established_baseline = bool(
+                output.results["baseline"].notna().any()
+            )
 
         return AIExecution(
-            result_id=_stable_result_id(batch, self.mode),
+            result_id=_stable_result_id(batch, mode),
             meter_id=batch.meter_id,
-            mode=self.mode,
+            mode=mode,
             source_interval_seconds=batch.source_interval_seconds,
             analysis_interval_seconds=batch.analysis_interval_seconds,
+            source_reading_count=batch.source_reading_count,
             complete_window_count=batch.complete_window_count,
             incomplete_window_count=batch.incomplete_window_count,
             insufficient_history=(
-                batch.insufficient_history or batch.complete_window_count == 0
+                batch.insufficient_history
+                or batch.complete_window_count == 0
+                or not has_established_baseline
             ),
             alert_ids=tuple(alert.alert_id for alert in internal_alerts),
             result=result,
@@ -120,8 +132,14 @@ def _stable_result_id(batch: AIInputBatch, mode: AIAnalysisMode) -> str:
             "algorithm": "smartegrid-ai-rules-v1",
             "meter_id": batch.meter_id,
             "mode": mode.value,
+            "start": batch.start.isoformat(),
+            "end": batch.end.isoformat(),
             "source_interval_seconds": batch.source_interval_seconds,
             "analysis_interval_seconds": batch.analysis_interval_seconds,
+            "source_reading_count": batch.source_reading_count,
+            "complete_window_count": batch.complete_window_count,
+            "incomplete_window_count": batch.incomplete_window_count,
+            "insufficient_history": batch.insufficient_history,
             "rows": rows,
         },
         sort_keys=True,
@@ -181,6 +199,7 @@ def _map_engine_output(batch: AIInputBatch, output) -> AIAnalysisResult:
             occupied=bool(values["occupied"]),
             baseline=_nullable_float(values["baseline"]),
             anomaly=bool(values["anomaly"]),
+            spike=bool(values["spike"]),
             abnormal_spike=bool(values["abnormal_spike"]),
             wastage=bool(values["wastage"]),
         )

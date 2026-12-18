@@ -1,6 +1,619 @@
 {
   "components": {
     "schemas": {
+      "AIAlertResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          },
+          "ai_analysis_mode": {
+            "enum": [
+              "retrospective_batch",
+              "live_causal"
+            ],
+            "title": "Ai Analysis Mode",
+            "type": "string"
+          },
+          "alert_id": {
+            "title": "Alert Id",
+            "type": "string"
+          },
+          "alert_source": {
+            "const": "ai_engine",
+            "default": "ai_engine",
+            "description": "Marks this as an AI Engine alert, separate from threshold alerts.",
+            "title": "Alert Source",
+            "type": "string"
+          },
+          "alert_type": {
+            "title": "Alert Type",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "severity": {
+            "title": "Severity",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "alert_id",
+          "meter_id",
+          "ai_analysis_mode",
+          "alert_type",
+          "severity",
+          "timestamp",
+          "message"
+        ],
+        "title": "AIAlertResponse",
+        "type": "object"
+      },
+      "AIAnalysisResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "ai_analysis_mode": {
+            "description": "Mode used for this meter's AI Engine analysis.",
+            "enum": [
+              "retrospective_batch",
+              "live_causal"
+            ],
+            "title": "Ai Analysis Mode",
+            "type": "string"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/AIAlertResponse"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "analysis_interval_seconds": {
+            "description": "AI analysis window duration, currently 3600 seconds.",
+            "exclusiveMinimum": 0.0,
+            "title": "Analysis Interval Seconds",
+            "type": "integer"
+          },
+          "complete_window_count": {
+            "description": "Complete hourly observations evaluated by the AI Engine.",
+            "minimum": 0.0,
+            "title": "Complete Window Count",
+            "type": "integer"
+          },
+          "consumption_trends": {
+            "items": {
+              "$ref": "#/components/schemas/AIConsumptionTrendResponse"
+            },
+            "title": "Consumption Trends",
+            "type": "array"
+          },
+          "daily_trends": {
+            "items": {
+              "$ref": "#/components/schemas/AIDailyTrendResponse"
+            },
+            "title": "Daily Trends",
+            "type": "array"
+          },
+          "hourly_profile": {
+            "items": {
+              "$ref": "#/components/schemas/AIHourlyProfileResponse"
+            },
+            "title": "Hourly Profile",
+            "type": "array"
+          },
+          "incomplete_window_count": {
+            "description": "Incomplete aligned hourly windows excluded from AI input.",
+            "minimum": 0.0,
+            "title": "Incomplete Window Count",
+            "type": "integer"
+          },
+          "insufficient_history": {
+            "description": "True when there is no complete hourly input or no same-hour, same-occupancy baseline could be established.",
+            "title": "Insufficient History",
+            "type": "boolean"
+          },
+          "load_shifting": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AILoadShiftingResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "recommendations": {
+            "items": {
+              "$ref": "#/components/schemas/AIRecommendationResponse"
+            },
+            "title": "Recommendations",
+            "type": "array"
+          },
+          "result_id": {
+            "description": "Stable content identity for this AI result.",
+            "title": "Result Id",
+            "type": "string"
+          },
+          "source_interval_seconds": {
+            "description": "Persisted source measurement interval, in seconds.",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Interval Seconds",
+            "type": "integer"
+          },
+          "source_reading_count": {
+            "description": "Raw persisted readings selected for this meter.",
+            "minimum": 0.0,
+            "title": "Source Reading Count",
+            "type": "integer"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/AIAnalysisSummaryResponse"
+          }
+        },
+        "required": [
+          "result_id",
+          "meter_id",
+          "ai_analysis_mode",
+          "source_interval_seconds",
+          "analysis_interval_seconds",
+          "source_reading_count",
+          "complete_window_count",
+          "incomplete_window_count",
+          "insufficient_history",
+          "summary",
+          "hourly_profile",
+          "daily_trends",
+          "consumption_trends",
+          "load_shifting",
+          "recommendations",
+          "alerts"
+        ],
+        "title": "AIAnalysisResponse",
+        "type": "object"
+      },
+      "AIAnalysisSummaryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "abnormal_spikes": {
+            "minimum": 0.0,
+            "title": "Abnormal Spikes",
+            "type": "integer"
+          },
+          "normal_peaks": {
+            "minimum": 0.0,
+            "title": "Normal Peaks",
+            "type": "integer"
+          },
+          "potential_wasted_kwh": {
+            "minimum": 0.0,
+            "title": "Potential Wasted Kwh",
+            "type": "number"
+          },
+          "total_alerts": {
+            "minimum": 0.0,
+            "title": "Total Alerts",
+            "type": "integer"
+          },
+          "total_anomalies": {
+            "description": "Hourly anomaly findings.",
+            "minimum": 0.0,
+            "title": "Total Anomalies",
+            "type": "integer"
+          },
+          "total_energy_kwh": {
+            "description": "Energy across evaluated hourly observations, in kWh.",
+            "minimum": 0.0,
+            "title": "Total Energy Kwh",
+            "type": "number"
+          },
+          "total_readings": {
+            "description": "Complete hourly observations evaluated by the AI Engine.",
+            "minimum": 0.0,
+            "title": "Total Readings",
+            "type": "integer"
+          },
+          "total_recommendations": {
+            "minimum": 0.0,
+            "title": "Total Recommendations",
+            "type": "integer"
+          },
+          "total_spikes": {
+            "description": "Hourly spike findings.",
+            "minimum": 0.0,
+            "title": "Total Spikes",
+            "type": "integer"
+          },
+          "wastage_events": {
+            "minimum": 0.0,
+            "title": "Wastage Events",
+            "type": "integer"
+          },
+          "wastage_hours": {
+            "minimum": 0.0,
+            "title": "Wastage Hours",
+            "type": "integer"
+          },
+          "wastage_percentage": {
+            "minimum": 0.0,
+            "title": "Wastage Percentage",
+            "type": "number"
+          }
+        },
+        "required": [
+          "total_readings",
+          "total_energy_kwh",
+          "total_anomalies",
+          "total_spikes",
+          "abnormal_spikes",
+          "normal_peaks",
+          "wastage_events",
+          "wastage_hours",
+          "potential_wasted_kwh",
+          "wastage_percentage",
+          "total_alerts",
+          "total_recommendations"
+        ],
+        "title": "AIAnalysisSummaryResponse",
+        "type": "object"
+      },
+      "AIConsumptionTrendResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "abnormal_spike": {
+            "title": "Abnormal Spike",
+            "type": "boolean"
+          },
+          "anomaly": {
+            "title": "Anomaly",
+            "type": "boolean"
+          },
+          "baseline_kwh": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Baseline Kwh"
+          },
+          "energy_kwh": {
+            "description": "Observed hourly energy, in kWh.",
+            "minimum": 0.0,
+            "title": "Energy Kwh",
+            "type": "number"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/AIFindingResponse"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "occupied": {
+            "title": "Occupied",
+            "type": "boolean"
+          },
+          "spike": {
+            "title": "Spike",
+            "type": "boolean"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "trend_id": {
+            "title": "Trend Id",
+            "type": "string"
+          },
+          "wastage": {
+            "title": "Wastage",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "trend_id",
+          "meter_id",
+          "timestamp",
+          "energy_kwh",
+          "occupied",
+          "anomaly",
+          "spike",
+          "abnormal_spike",
+          "wastage",
+          "findings"
+        ],
+        "title": "AIConsumptionTrendResponse",
+        "type": "object"
+      },
+      "AIDailyTrendResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "energy_kwh": {
+            "description": "Daily energy, in kWh.",
+            "minimum": 0.0,
+            "title": "Energy Kwh",
+            "type": "number"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "trend_id": {
+            "title": "Trend Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "trend_id",
+          "meter_id",
+          "date",
+          "energy_kwh"
+        ],
+        "title": "AIDailyTrendResponse",
+        "type": "object"
+      },
+      "AIFindingResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "energy_kwh": {
+            "description": "Observed hourly energy, in kWh.",
+            "minimum": 0.0,
+            "title": "Energy Kwh",
+            "type": "number"
+          },
+          "finding_id": {
+            "title": "Finding Id",
+            "type": "string"
+          },
+          "finding_type": {
+            "description": "AI Engine finding type; threshold alerts are separate.",
+            "enum": [
+              "anomaly",
+              "spike",
+              "wastage"
+            ],
+            "title": "Finding Type",
+            "type": "string"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          }
+        },
+        "required": [
+          "finding_id",
+          "meter_id",
+          "finding_type",
+          "timestamp",
+          "energy_kwh"
+        ],
+        "title": "AIFindingResponse",
+        "type": "object"
+      },
+      "AIHourlyProfileResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "average_kwh": {
+            "description": "Average hourly energy, in kWh.",
+            "minimum": 0.0,
+            "title": "Average Kwh",
+            "type": "number"
+          },
+          "classification": {
+            "enum": [
+              "PEAK",
+              "LOW",
+              "NORMAL"
+            ],
+            "title": "Classification",
+            "type": "string"
+          },
+          "hour": {
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "Hour",
+            "type": "integer"
+          },
+          "median_kwh": {
+            "description": "Median hourly energy, in kWh.",
+            "minimum": 0.0,
+            "title": "Median Kwh",
+            "type": "number"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "observations": {
+            "minimum": 0.0,
+            "title": "Observations",
+            "type": "integer"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "profile_id",
+          "meter_id",
+          "hour",
+          "average_kwh",
+          "median_kwh",
+          "observations",
+          "classification"
+        ],
+        "title": "AIHourlyProfileResponse",
+        "type": "object"
+      },
+      "AILoadShiftingResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "from_hour": {
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "From Hour",
+            "type": "integer"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "new_peak": {
+            "minimum": 0.0,
+            "title": "New Peak",
+            "type": "number"
+          },
+          "original_peak": {
+            "minimum": 0.0,
+            "title": "Original Peak",
+            "type": "number"
+          },
+          "peak_reduction": {
+            "minimum": 0.0,
+            "title": "Peak Reduction",
+            "type": "number"
+          },
+          "recommendation": {
+            "title": "Recommendation",
+            "type": "string"
+          },
+          "reduction_percentage": {
+            "minimum": 0.0,
+            "title": "Reduction Percentage",
+            "type": "number"
+          },
+          "scenario_id": {
+            "title": "Scenario Id",
+            "type": "string"
+          },
+          "shifted_kwh": {
+            "minimum": 0.0,
+            "title": "Shifted Kwh",
+            "type": "number"
+          },
+          "to_hour": {
+            "maximum": 23.0,
+            "minimum": 0.0,
+            "title": "To Hour",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scenario_id",
+          "meter_id",
+          "from_hour",
+          "to_hour",
+          "shifted_kwh",
+          "original_peak",
+          "new_peak",
+          "peak_reduction",
+          "reduction_percentage",
+          "recommendation"
+        ],
+        "title": "AILoadShiftingResponse",
+        "type": "object"
+      },
+      "AIRecommendationResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "meter_id": {
+            "title": "Meter Id",
+            "type": "string"
+          },
+          "peak_reduction_percentage": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Potential peak reduction, as a percent.",
+            "title": "Peak Reduction Percentage"
+          },
+          "potential_savings_kwh": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Potential energy savings, in kWh.",
+            "title": "Potential Savings Kwh"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "recommendation_id": {
+            "title": "Recommendation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recommendation_id",
+          "meter_id",
+          "category",
+          "priority",
+          "message"
+        ],
+        "title": "AIRecommendationResponse",
+        "type": "object"
+      },
       "AnalysisAlertResponse": {
         "additionalProperties": false,
         "properties": {
@@ -126,10 +739,26 @@
             "title": "Aggregation Interval Seconds",
             "type": "integer"
           },
+          "ai_analysis_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retrospective_batch",
+                  "live_causal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional AI Engine mode. retrospective_batch permits historical profiles, sustained wastage classification, load shifting and recommendations. live_causal returns chronological anomaly and spike results only. AI requires a 3600-second analysis interval; omitting or null skips AI analysis.",
+            "title": "Ai Analysis Mode"
+          },
           "analysis_mode": {
             "const": "business_logic",
             "default": "business_logic",
-            "description": "The only implemented analysis mode.",
+            "description": "Business Logic analysis mode. Optional AI analysis is selected independently with ai_analysis_mode.",
             "title": "Analysis Mode",
             "type": "string"
           },
@@ -176,6 +805,22 @@
           "aggregation_interval_seconds": {
             "title": "Aggregation Interval Seconds",
             "type": "integer"
+          },
+          "ai_analysis_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retrospective_batch",
+                  "live_causal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Selected AI Engine mode, or null when AI analysis was not requested.",
+            "title": "Ai Analysis Mode"
           },
           "analysis_id": {
             "description": "Stable content identity for an identical analysis result.",
@@ -243,6 +888,7 @@
         "required": [
           "analysis_id",
           "analysis_mode",
+          "ai_analysis_mode",
           "analysis_status",
           "meter_ids",
           "start",
@@ -641,7 +1287,43 @@
       "MeterAnalysisResponse": {
         "additionalProperties": false,
         "properties": {
+          "ai_analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AIAnalysisResponse"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Typed per-meter AI result, null when not requested or unavailable."
+          },
+          "ai_status": {
+            "enum": [
+              "not_requested",
+              "complete",
+              "incomplete_coverage",
+              "insufficient_history",
+              "empty",
+              "unavailable_context"
+            ],
+            "title": "Ai Status",
+            "type": "string"
+          },
+          "ai_status_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stable context error code when ai_status is unavailable_context.",
+            "title": "Ai Status Reason"
+          },
           "alerts": {
+            "description": "Business Logic threshold alerts only; AI alerts are nested under ai_analysis.",
             "items": {
               "$ref": "#/components/schemas/AnalysisAlertResponse"
             },
@@ -797,6 +1479,9 @@
           "cost_status",
           "carbon",
           "carbon_status",
+          "ai_status",
+          "ai_status_reason",
+          "ai_analysis",
           "alerts"
         ],
         "title": "MeterAnalysisResponse",
@@ -1054,7 +1739,7 @@
   "paths": {
     "/api/v1/analysis": {
       "post": {
-        "description": "Read-only, on-demand Business Logic analysis for 1\u201310 distinct known meters over a required naive `[start, end)` range. Timestamps support microsecond precision; no timezone is inferred. The request-wide limit is 10,000 readings and oversized requests are rejected with 413. SQLite reads one transaction snapshot and PostgreSQL uses REPEATABLE READ; custom fallback repositories use bounded pages and count checks. The unpaginated response reports analysis mode and interval, statuses, persisted measurement intervals, coverage, units, nullable complete cost/carbon totals, and Business Logic threshold alerts. It does not modify telemetry or return AI anomalies.",
+        "description": "Read-only, on-demand analysis for 1\u201310 distinct known meters over a required naive `[start, end)` range. Timestamps support microsecond precision; no timezone is inferred. The request-wide limit is 10,000 readings and oversized requests are rejected with 413. SQLite reads one transaction snapshot and PostgreSQL uses REPEATABLE READ; custom fallback repositories use bounded pages and count checks. The unpaginated response reports Business Logic mode and interval, coverage, persisted measurement intervals, units, nullable complete cost/carbon totals, and threshold alerts. Optional AI analysis is selected with `ai_analysis_mode=retrospective_batch` or `live_causal` at a 3600-second interval. It returns typed trends/findings, retrospective profiles, recommendations, load shifting, and separate AI alerts. AI insufficiency and incomplete-coverage states are explicit. Analysis does not modify telemetry or run in MQTT callbacks.",
         "operationId": "analyze_readings_api_v1_analysis_post",
         "requestBody": {
           "content": {

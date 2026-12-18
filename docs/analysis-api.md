@@ -5,13 +5,14 @@
 | Endpoint | Purpose | Completeness behavior |
 | --- | --- | --- |
 | `GET /api/v1/summary` | Existing aggregate energy summary for one optional meter or all meters in a range. Cost and emissions are nullable; `anomaly_count` remains null. | Returns the bounded query result; cost/emissions remain null if context is missing or incomplete. |
-| `POST /api/v1/analysis` | Typed, read-only Business Logic analysis for explicitly selected meters and a half-open range. | Returns per-meter status and coverage metadata. It never silently truncates input. |
+| `POST /api/v1/analysis` | Typed, read-only Business Logic analysis and optional AI analysis for explicitly selected meters and a half-open range. | Returns per-meter status and coverage metadata. It never silently truncates input. |
 
-There is no HTTP endpoint for report downloads, notification delivery, AI
-anomalies, AI alerts, or recommendations. CSV/PDF report generation exists as
-an on-demand internal service operation only. Threshold alerts in analysis
-responses are Business Logic threshold outputs and must not be presented as AI
-findings.
+There is no HTTP endpoint for report downloads or notification delivery.
+CSV/PDF report generation exists as an on-demand internal service operation
+only. AI anomalies, spikes, wastage, profiles, recommendations, and AI alerts
+are exposed through `POST /api/v1/analysis` when an `ai_analysis_mode` is
+selected. Business Logic threshold alerts remain separate and must not be
+presented as AI findings.
 
 ## Request
 
@@ -24,7 +25,8 @@ findings.
   "end": "2026-01-01T00:15:00",
   "aggregation_interval_seconds": 900,
   "incomplete_window_policy": "include_partial",
-  "analysis_mode": "business_logic"
+  "analysis_mode": "business_logic",
+  "ai_analysis_mode": null
 }
 ~~~
 
@@ -35,7 +37,8 @@ findings.
 | `end` | naive ISO 8601 datetime | Required; exclusive upper boundary, later than `start`. |
 | `aggregation_interval_seconds` | positive integer | Required target Business Logic window size in seconds. |
 | `incomplete_window_policy` | `exclude` or `include_partial` | Required; controls whether incomplete aligned windows contribute energy results. |
-| `analysis_mode` | `business_logic` | Optional; defaults to the only implemented mode. Other values are rejected. |
+| `analysis_mode` | `business_logic` | Optional; remains the Business Logic analysis mode for compatibility. |
+| `ai_analysis_mode` | `null`, `retrospective_batch`, or `live_causal` | Optional; null skips AI analysis. Selecting an AI mode requires `aggregation_interval_seconds: 3600`. |
 
 Time filters accept up to microsecond precision, matching Python datetime and
 the persisted timestamp precision. The range is always `[start, end)`. For
@@ -60,6 +63,12 @@ alerts carry stable `alert_id` values and their `meter_id`. IDs are content
 identities, not database records. They can change when source data, provider
 context, thresholds, or response content changes.
 
+When requested, `ai_analysis_mode` is echoed at the root and each meter's
+`ai_analysis` object includes that same mode. AI output is calculated from the
+same bounded persistent reading snapshot as Business Logic. The request keeps
+`analysis_mode: "business_logic"`; retrospective and causal selection is
+represented independently by `ai_analysis_mode`.
+
 | Field | Meaning |
 | --- | --- |
 | `analysis_status` (root) | `complete` when every requested meter is complete, `partial` when results are mixed or any meter is incomplete/has insufficient history, and `empty` when every meter has no matching readings. |
@@ -75,7 +84,35 @@ context, thresholds, or response content changes.
 | `energy` | Totals over analyzed observations, in kWh. Incomplete results can contain partial energy values; use `analysis_status` and coverage fields to qualify them. |
 | `cost`, `carbon` | Complete per-meter totals only; otherwise null. See the separate status fields. |
 | `cost_status`, `carbon_status` | `available`, `unavailable_context` (no provider configured), `insufficient_context` (provider does not cover every observation), `incomplete_coverage`, `insufficient_history`, or `empty`. |
+| `ai_status` | `not_requested`, `complete`, `incomplete_coverage`, `insufficient_history`, `empty`, or `unavailable_context`. `ai_status_reason` gives a stable context code when AI input cannot be mapped. |
+| `ai_analysis` | Null when not requested, empty, or required AI context is unavailable. For selected readings it contains typed summary, hourly peak profile, daily trends, per-hour consumption trends/findings, optional load shifting, recommendations, and AI alerts. |
 | `alerts` | Business Logic threshold alerts only. Each item includes stable `alert_id`, `meter_id`, and `alert_source: "business_logic_threshold"`. It is `[]` when no thresholds fire; thresholds are empty by default. |
+
+AI summary and trend energy use kWh. AI profile values are hourly kWh; profile
+hours are 0–23. Every AI profile, trend, finding, recommendation, and alert
+has a stable identity and explicit `meter_id`. AI alerts have
+`alert_source: "ai_engine"`; their type uses the `ai_` prefix. AI findings use
+`anomaly`, `spike`, or `wastage` types. They are separate from
+Business Logic threshold alerts.
+
+`retrospective_batch` includes full-history peak profiles, sustained
+unoccupied wastage, load-shifting scenarios, and recommendations.
+`live_causal` retains chronological anomaly and spike results but returns an
+empty peak profile and recommendations, null load shifting, and no wastage
+episode classification. Both modes are requested on demand; the API does not
+run analysis in MQTT callbacks or publish AI results over WebSocket.
+
+AI accepts source intervals of 900 or 3600 seconds, with one consistent
+interval per meter. It maps only complete 3600-second windows and preserves
+missing hours as gaps. A baseline requires three earlier observations in the
+same hour and occupancy group. Until any baseline is established,
+`ai_status` is `insufficient_history`; the response does not imply normal
+classifications. Once enough history exists, partial requested-range coverage
+sets `ai_status: "incomplete_coverage"`. The AI summary then describes only
+complete hourly observations selected from the range; it is not a full-range
+total. Unsupported or mixed source intervals, or missing occupancy context,
+produce `ai_status: "unavailable_context"` with a reason and a null
+`ai_analysis`; the Business Logic result for that meter remains available.
 
 Cost fields use EUR and kWh. `total_cost_eur` is gross grid import cost;
 `export_revenue_eur` is explicit export compensation; `net_cost_eur` is import
@@ -123,8 +160,9 @@ Response (`200`):
 
 ~~~json
 {
-  "analysis_id": "768a44ee93060232feee6680ac90803bb68a2d799b0ee25960f1d69c4c85a4ee",
+      "analysis_id": "2dd61a3ea299c48e0c29b9ca6c32a3f40c0e3fde162fffa46885046edc950cbc",
   "analysis_mode": "business_logic",
+  "ai_analysis_mode": null,
   "analysis_status": "complete",
   "meter_ids": ["M001"],
   "start": "2026-01-01T00:00:00",
@@ -136,7 +174,7 @@ Response (`200`):
   "analyzed_reading_count": 1,
   "results": [
     {
-      "result_id": "098002cee182866787c3b2a204ab462502f8b8f8afc6fed14780eaee9bf2f686",
+      "result_id": "530a4e60e8d083538aa0b642fca8ca48d67ccd6c5700fc9ce2ce29d687581eca",
       "meter_id": "M001",
       "analysis_status": "complete",
       "source_reading_count": 1,
@@ -181,6 +219,9 @@ Response (`200`):
         "method": "explicit"
       },
       "carbon_status": "available",
+      "ai_status": "not_requested",
+      "ai_status_reason": null,
+      "ai_analysis": null,
       "alerts": [
         {
           "alert_id": "17ac88ee004f5341da0983ee4c84d0281b2e9f3f77d235791469f9d50f7c2927",
@@ -198,15 +239,260 @@ Response (`200`):
 }
 ~~~
 
-### Insufficient history
+### Retrospective AI result with partial source coverage
 
-One 900-second reading cannot complete a 3,600-second window. With
-`incomplete_window_policy: "exclude"`, its energy is not included:
+This exact response uses four hourly records at 00:00 on consecutive days,
+with energy values `1, 1, 1, 10 kWh` and `occupancy: 1`. The selected
+range is 96 hours, while the records cover four hours. The established
+same-hour baseline supports an anomaly finding, but the per-meter status and
+null financial/carbon totals qualify the incomplete range coverage.
+
+Request:
 
 ~~~json
 {
-  "analysis_id": "6c4ea7c3c83d9300ac02dbf8a82492951c1a82fc089de504e90c35de29b93043",
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-05T00:00:00",
+  "aggregation_interval_seconds": 3600,
+  "incomplete_window_policy": "include_partial",
+  "ai_analysis_mode": "retrospective_batch"
+}
+~~~
+
+Response (`200`):
+
+~~~json
+{
+  "analysis_id": "a758780a17ac0ab76e458dba987b4df905f27f8751fcfa8d5cf15eae5b6a064e",
   "analysis_mode": "business_logic",
+  "ai_analysis_mode": "retrospective_batch",
+  "analysis_status": "partial",
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-05T00:00:00",
+  "analysis_interval_seconds": 3600,
+  "aggregation_interval_seconds": 3600,
+  "incomplete_window_policy": "include_partial",
+  "source_reading_count": 4,
+  "analyzed_reading_count": 4,
+  "results": [
+    {
+      "result_id": "41068ff793974cc6fceab58a266843c94587bcce360558e5957e7d9f47d75b45",
+      "meter_id": "M001",
+      "analysis_status": "incomplete",
+      "source_reading_count": 4,
+      "analyzed_reading_count": 4,
+      "measurement_interval_seconds": 3600,
+      "measurement_intervals_seconds": [3600],
+      "source_coverage_seconds": 14400,
+      "source_coverage_ratio": 0.041666666666666664,
+      "analyzed_coverage_seconds": 14400,
+      "window_count": 4,
+      "complete_window_count": 4,
+      "incomplete_window_count": 0,
+      "energy": {
+        "total_energy_kwh": 13.0,
+        "solar_generation_kwh": 0.0,
+        "grid_import_kwh": 13.0,
+        "grid_export_kwh": 0.0,
+        "battery_charge_kwh": 0.0,
+        "battery_discharge_kwh": 0.0,
+        "net_grid_energy_kwh": 13.0
+      },
+      "cost": null,
+      "cost_status": "incomplete_coverage",
+      "carbon": null,
+      "carbon_status": "incomplete_coverage",
+      "ai_status": "incomplete_coverage",
+      "ai_status_reason": null,
+      "ai_analysis": {
+        "result_id": "9a7187b158f4e7f652e7dd58c9daae815dd7d60fc69c892d240fed6361695db5",
+        "meter_id": "M001",
+        "ai_analysis_mode": "retrospective_batch",
+        "source_interval_seconds": 3600,
+        "analysis_interval_seconds": 3600,
+        "source_reading_count": 4,
+        "complete_window_count": 4,
+        "incomplete_window_count": 0,
+        "insufficient_history": false,
+        "summary": {
+          "total_readings": 4,
+          "total_energy_kwh": 13.0,
+          "total_anomalies": 1,
+          "total_spikes": 0,
+          "abnormal_spikes": 0,
+          "normal_peaks": 0,
+          "wastage_events": 0,
+          "wastage_hours": 0,
+          "potential_wasted_kwh": 0.0,
+          "wastage_percentage": 0.0,
+          "total_alerts": 1,
+          "total_recommendations": 1
+        },
+        "hourly_profile": [
+          {
+            "profile_id": "f08bdedaad006f6588f3ee12343c2fe8aa3cab5d49b21c0207a3070bf25eb83e",
+            "meter_id": "M001",
+            "hour": 0,
+            "average_kwh": 1.0,
+            "median_kwh": 1.0,
+            "observations": 3,
+            "classification": "NORMAL"
+          }
+        ],
+        "daily_trends": [
+          {
+            "trend_id": "ba6aa24cdd66aa845bb4fd3ed9ec3a8c09edbc75f90431bb62a8299ff3ee3af5",
+            "meter_id": "M001",
+            "date": "2026-01-01",
+            "energy_kwh": 1.0
+          },
+          {
+            "trend_id": "e498491d8d0375cfe2c60ea711f55688d48611648c0ec6b925594cdcd1d43652",
+            "meter_id": "M001",
+            "date": "2026-01-02",
+            "energy_kwh": 1.0
+          },
+          {
+            "trend_id": "f92a07a0e3f9d080ae35ac3d7ce577466d46975dc36aa8b84be79e2a97d04013",
+            "meter_id": "M001",
+            "date": "2026-01-03",
+            "energy_kwh": 1.0
+          },
+          {
+            "trend_id": "51961ebdb35b5520aab4d4801640b2bec2d30ae284a19b16721b15971ad862fb",
+            "meter_id": "M001",
+            "date": "2026-01-04",
+            "energy_kwh": 10.0
+          }
+        ],
+        "consumption_trends": [
+          {
+            "trend_id": "c2f51320a92186cf8b7e42f1c5d1f794683b1794e98137eb2a77b23c9a771c7c",
+            "meter_id": "M001",
+            "timestamp": "2026-01-01T00:00:00",
+            "energy_kwh": 1.0,
+            "occupied": true,
+            "baseline_kwh": null,
+            "anomaly": false,
+            "spike": false,
+            "abnormal_spike": false,
+            "wastage": false,
+            "findings": []
+          },
+          {
+            "trend_id": "c4892052918de1c031ebf4cd92bfcb4a0daf47c17c5b35e3866b1abac748fd15",
+            "meter_id": "M001",
+            "timestamp": "2026-01-02T00:00:00",
+            "energy_kwh": 1.0,
+            "occupied": true,
+            "baseline_kwh": null,
+            "anomaly": false,
+            "spike": false,
+            "abnormal_spike": false,
+            "wastage": false,
+            "findings": []
+          },
+          {
+            "trend_id": "e71066e6a894a46315f4f186d793e27e49450f33d0abc1fde2a8379e431c1ef5",
+            "meter_id": "M001",
+            "timestamp": "2026-01-03T00:00:00",
+            "energy_kwh": 1.0,
+            "occupied": true,
+            "baseline_kwh": null,
+            "anomaly": false,
+            "spike": false,
+            "abnormal_spike": false,
+            "wastage": false,
+            "findings": []
+          },
+          {
+            "trend_id": "2ad14f06792966a5517dc245fc6958be1307d3eeac2610264370878bf8bee743",
+            "meter_id": "M001",
+            "timestamp": "2026-01-04T00:00:00",
+            "energy_kwh": 10.0,
+            "occupied": true,
+            "baseline_kwh": 1.0,
+            "anomaly": true,
+            "spike": false,
+            "abnormal_spike": false,
+            "wastage": false,
+            "findings": [
+              {
+                "finding_id": "c59d946510949fc193298e9d2707a7f3b0b8d47fdf541550a65583d1bf9183bb",
+                "meter_id": "M001",
+                "finding_type": "anomaly",
+                "timestamp": "2026-01-04T00:00:00",
+                "energy_kwh": 10.0
+              }
+            ]
+          }
+        ],
+        "load_shifting": null,
+        "recommendations": [
+          {
+            "recommendation_id": "b43b54de2fc3accc4246e3b2d4674e2ef3cb0905c795189deec063b20629d8ee",
+            "meter_id": "M001",
+            "category": "Unusual Consumption",
+            "priority": "MEDIUM",
+            "message": "Found 1 additional unusual energy readings. Review the corresponding equipment activity.",
+            "potential_savings_kwh": null,
+            "peak_reduction_percentage": null
+          }
+        ],
+        "alerts": [
+          {
+            "alert_id": "ab46980f00f5676bc407aaf392071a2b982aba24bafb7f09d2659fd29369bcdf",
+            "meter_id": "M001",
+            "alert_source": "ai_engine",
+            "ai_analysis_mode": "retrospective_batch",
+            "alert_type": "ai_unusual_consumption",
+            "severity": "LOW",
+            "timestamp": "2026-01-04T00:00:00",
+            "message": "Consumption of 10.00 kWh exceeded the expected baseline of 1.00 kWh.",
+            "action": "Review energy usage during this period."
+          }
+        ]
+      },
+      "alerts": []
+    }
+  ]
+}
+~~~
+
+The same request can use `"ai_analysis_mode": "live_causal"`. That mode
+retains the chronological anomaly/spike fields and AI alerts, while omitting
+the retrospective profile, wastage classification, load shifting, and
+recommendations. The analysis range, persisted source coverage, and status
+rules do not change.
+
+### Insufficient history
+
+One 900-second reading cannot complete a 3,600-second window. With
+`incomplete_window_policy: "exclude"`, neither Business Logic energy nor AI
+hourly analysis treats the partial window as a complete observation.
+
+Request:
+
+~~~json
+{
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-01T01:00:00",
+  "aggregation_interval_seconds": 3600,
+  "incomplete_window_policy": "exclude",
+  "ai_analysis_mode": "retrospective_batch"
+}
+~~~
+
+Response (`200`):
+
+~~~json
+{
+  "analysis_id": "30f658be21c597189d6d4736b00781d44c4bbded90e78fb6eaa08734c7ada4b0",
+  "analysis_mode": "business_logic",
+  "ai_analysis_mode": "retrospective_batch",
   "analysis_status": "partial",
   "meter_ids": ["M001"],
   "start": "2026-01-01T00:00:00",
@@ -218,7 +504,7 @@ One 900-second reading cannot complete a 3,600-second window. With
   "analyzed_reading_count": 0,
   "results": [
     {
-      "result_id": "d1f996c848190fc69b96dde1c07652c92d60882679cbad2a4df551a80a32c05b",
+      "result_id": "0ffa1d83b412d9a7d798edf4124526a9c56cd4814e78455873937498abb8c26e",
       "meter_id": "M001",
       "analysis_status": "insufficient_history",
       "source_reading_count": 1,
@@ -244,6 +530,49 @@ One 900-second reading cannot complete a 3,600-second window. With
       "cost_status": "insufficient_history",
       "carbon": null,
       "carbon_status": "insufficient_history",
+      "ai_status": "insufficient_history",
+      "ai_status_reason": null,
+      "ai_analysis": {
+        "result_id": "068c57d9ca321bdeaec149ee0174c5d517b6f5ab54c37fd47e458cd7c53feb7b",
+        "meter_id": "M001",
+        "ai_analysis_mode": "retrospective_batch",
+        "source_interval_seconds": 900,
+        "analysis_interval_seconds": 3600,
+        "source_reading_count": 1,
+        "complete_window_count": 0,
+        "incomplete_window_count": 1,
+        "insufficient_history": true,
+        "summary": {
+          "total_readings": 0,
+          "total_energy_kwh": 0.0,
+          "total_anomalies": 0,
+          "total_spikes": 0,
+          "abnormal_spikes": 0,
+          "normal_peaks": 0,
+          "wastage_events": 0,
+          "wastage_hours": 0,
+          "potential_wasted_kwh": 0.0,
+          "wastage_percentage": 0.0,
+          "total_alerts": 0,
+          "total_recommendations": 1
+        },
+        "hourly_profile": [],
+        "daily_trends": [],
+        "consumption_trends": [],
+        "load_shifting": null,
+        "recommendations": [
+          {
+            "recommendation_id": "928a83a5dac32b163c598c884a2770cf0b40b8d268c82fcfb6ef69da4f4f5865",
+            "meter_id": "M001",
+            "category": "Insufficient Data",
+            "priority": "LOW",
+            "message": "No complete hourly history is available for AI analysis. No readings were classified as normal.",
+            "potential_savings_kwh": null,
+            "peak_reduction_percentage": null
+          }
+        ],
+        "alerts": []
+      },
       "alerts": []
     }
   ]
@@ -255,10 +584,25 @@ One 900-second reading cannot complete a 3,600-second window. With
 This is the default runtime behavior when raw telemetry forms a complete
 window but no verified providers are configured:
 
+Request:
+
 ~~~json
 {
-  "analysis_id": "0067bd6eed43494e9ffc719cf873e2f6fa5b6d8152e8e7a15ab0a8bb92c3dd93",
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-01T00:15:00",
+  "aggregation_interval_seconds": 900,
+  "incomplete_window_policy": "include_partial"
+}
+~~~
+
+Response (`200`):
+
+~~~json
+{
+  "analysis_id": "adeb309194e8c5f741112b992dbae7a5aeb7ca0908deebca96e2a1097bd90b86",
   "analysis_mode": "business_logic",
+  "ai_analysis_mode": null,
   "analysis_status": "complete",
   "meter_ids": ["M001"],
   "start": "2026-01-01T00:00:00",
@@ -270,7 +614,7 @@ window but no verified providers are configured:
   "analyzed_reading_count": 1,
   "results": [
     {
-      "result_id": "ae56e982f52462a9b8db32ae6b0eedaa444f3158344cf94297bc25a98df5d5f2",
+      "result_id": "033ecf3d07de99df95130b8af6b273a54fd46efdc6f9ed98c2d1c1f609de545e",
       "meter_id": "M001",
       "analysis_status": "complete",
       "source_reading_count": 1,
@@ -296,6 +640,9 @@ window but no verified providers are configured:
       "cost_status": "unavailable_context",
       "carbon": null,
       "carbon_status": "unavailable_context",
+      "ai_status": "not_requested",
+      "ai_status_reason": null,
+      "ai_analysis": null,
       "alerts": []
     }
   ]
@@ -307,10 +654,25 @@ window but no verified providers are configured:
 A known meter with no readings in the selected range is a successful empty
 result, not a missing-meter error:
 
+Request:
+
 ~~~json
 {
-  "analysis_id": "44fbba50a821431d4c1a6851c82ecf3cca9e9efc1f05ef2a49c7ff58e6e0be3c",
+  "meter_ids": ["M001"],
+  "start": "2027-01-01T00:00:00",
+  "end": "2027-01-01T01:00:00",
+  "aggregation_interval_seconds": 900,
+  "incomplete_window_policy": "include_partial"
+}
+~~~
+
+Response (`200`):
+
+~~~json
+{
+  "analysis_id": "518998d3988d371b0b0b9f95f778ab9ced4b6ec9166cfe9a4be5906336fe953e",
   "analysis_mode": "business_logic",
+  "ai_analysis_mode": null,
   "analysis_status": "empty",
   "meter_ids": ["M001"],
   "start": "2027-01-01T00:00:00",
@@ -322,7 +684,7 @@ result, not a missing-meter error:
   "analyzed_reading_count": 0,
   "results": [
     {
-      "result_id": "9ad45d8d4f195ac0163362008bc4fadd4524f965841af881493e40033c47f407",
+      "result_id": "1de71810832306a097544f975813f00303ee7ea1ba0653faa5391d185b130aa8",
       "meter_id": "M001",
       "analysis_status": "empty",
       "source_reading_count": 0,
@@ -348,6 +710,9 @@ result, not a missing-meter error:
       "cost_status": "empty",
       "carbon": null,
       "carbon_status": "empty",
+      "ai_status": "not_requested",
+      "ai_status_reason": null,
+      "ai_analysis": null,
       "alerts": []
     }
   ]
@@ -391,8 +756,43 @@ pagination, not a consistent export. Deduplicate by `(meter_id, timestamp)`.
 
 Duplicate/empty meter IDs, more than 10 meter IDs, invalid/aware timestamps,
 unsupported `analysis_mode`, and malformed request values are also rejected
-with HTTP 422. A known meter with no readings is not a 404; it returns the
-`empty` 200 response shown above.
+with HTTP 422. Selecting AI with an aggregation interval other than 3600
+seconds is a 422 validation error. Unknown meter IDs return 404, and a known
+meter with no readings returns the `empty` 200 response shown above.
+
+Example invalid AI request and validation response:
+
+~~~json
+{
+  "meter_ids": ["M001"],
+  "start": "2026-01-01T00:00:00",
+  "end": "2026-01-01T01:00:00",
+  "aggregation_interval_seconds": 900,
+  "incomplete_window_policy": "include_partial",
+  "ai_analysis_mode": "live_causal"
+}
+~~~
+
+~~~json
+{
+  "detail": [
+    {
+      "type": "value_error",
+      "loc": ["body"],
+      "msg": "Value error, AI analysis requires aggregation_interval_seconds=3600",
+      "input": {
+        "meter_ids": ["M001"],
+        "start": "2026-01-01T00:00:00",
+        "end": "2026-01-01T01:00:00",
+        "aggregation_interval_seconds": 900,
+        "incomplete_window_policy": "include_partial",
+        "ai_analysis_mode": "live_causal"
+      },
+      "ctx": {"error": {}}
+    }
+  ]
+}
+~~~
 
 ## Telemetry interval metadata and WebSocket compatibility
 
@@ -407,12 +807,15 @@ ignore the additive field if they do not need it.
 ## Read-only execution and remaining features
 
 Analysis reads raw persistent telemetry and runs synchronous Business Logic
-work outside the event loop. MQTT callbacks only validate, persist, and publish
-the existing WebSocket event; they do not invoke analysis or report generation.
-Analysis never changes raw telemetry. The API does not expose report downloads,
-report jobs, notifications, authentication, AI anomaly detection, AI alert
-lifecycle, or recommendations. The existing processed telemetry anomaly fields
-and summary `anomaly_count` remain null; threshold alerts are separate.
+and AI work outside the event loop. MQTT callbacks only validate, persist, and
+publish the existing WebSocket event; they do not invoke analysis or report
+generation. Analysis never changes raw telemetry. AI results are on-demand
+response data; there is no persistence or lifecycle for derived AI results.
+The API does not expose report downloads, durable report jobs, notification
+delivery, or authentication. The academic prototype has no authentication and
+must be kept on a private development network rather than exposed publicly.
+The existing processed telemetry anomaly fields and summary `anomaly_count`
+remain null; threshold alerts are separate from typed AI findings and alerts.
 
 ## OpenAPI
 

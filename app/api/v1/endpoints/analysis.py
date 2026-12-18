@@ -24,16 +24,20 @@ router = APIRouter(tags=["Analysis"])
     response_model=AnalysisResponse,
     summary="Analyze a bounded selection of persistent telemetry",
     description=(
-        "Read-only, on-demand Business Logic analysis for 1–10 distinct known "
-        "meters over a required naive `[start, end)` range. Timestamps support "
-        "microsecond precision; no timezone is inferred. The request-wide "
-        "limit is 10,000 readings and oversized requests are rejected with "
-        "413. SQLite reads one transaction snapshot and PostgreSQL uses "
-        "REPEATABLE READ; custom fallback repositories use bounded pages and "
-        "count checks. The unpaginated response reports analysis mode and "
-        "interval, statuses, persisted measurement intervals, coverage, units, "
-        "nullable complete cost/carbon totals, and Business Logic threshold "
-        "alerts. It does not modify telemetry or return AI anomalies."
+        "Read-only, on-demand analysis for 1–10 distinct known meters over a "
+        "required naive `[start, end)` range. Timestamps support microsecond "
+        "precision; no timezone is inferred. The request-wide limit is 10,000 "
+        "readings and oversized requests are rejected with 413. SQLite reads "
+        "one transaction snapshot and PostgreSQL uses REPEATABLE READ; custom "
+        "fallback repositories use bounded pages and count checks. The "
+        "unpaginated response reports Business Logic mode and interval, "
+        "coverage, persisted measurement intervals, units, nullable complete "
+        "cost/carbon totals, and threshold alerts. Optional AI analysis is "
+        "selected with `ai_analysis_mode=retrospective_batch` or `live_causal` "
+        "at a 3600-second interval. It returns typed trends/findings, "
+        "retrospective profiles, recommendations, load shifting, and separate "
+        "AI alerts. AI insufficiency and incomplete-coverage states are "
+        "explicit. Analysis does not modify telemetry or run in MQTT callbacks."
     ),
     responses={
         404: {
@@ -68,6 +72,7 @@ async def analyze_readings(
                 incomplete_window_policy=request.incomplete_window_policy,
             ),
             analysis_mode=request.analysis_mode,
+            ai_analysis_mode=request.ai_analysis_mode,
         )
     except UnknownAnalysisMeterError as error:
         raise HTTPException(

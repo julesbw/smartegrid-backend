@@ -6,8 +6,10 @@ This integration selectively ports the rules/statistics engine from
 `app/analytics/ai/`. The source branch had no newer commits when fetched.
 
 The standalone AI API, database API, dashboard, data generator, and database
-files were not ported. The integration does not modify the Phase 1 contracts,
-backend runtime, persistence layer, requirements files, or public endpoints.
+files were not ported. The AI rules engine is called by the persistent
+analytical application service; derived AI output is computed on demand and is
+not persisted. Existing Phase 1 contracts, persistence behavior, and
+telemetry/WebSocket envelopes remain intact.
 
 ## Adapter boundary
 
@@ -112,21 +114,33 @@ When no complete hourly input exists, the adapter returns a typed result with:
 Unanalyzed observations are not marked normal. A `baseline=None` value remains
 the indication that the source engine had insufficient prior history.
 
-Stable result IDs and deterministic AI alert IDs are retained in internal
-`AIExecution` and `AIAlertRecord` structures. The existing Phase 1 public types
-do not expose those identifiers; adding them is a future contract decision.
-AI alerts are mapped with an `ai_` prefix and remain distinct from Business
-Logic `threshold_` alerts.
+Stable result IDs and deterministic AI alert IDs are emitted by the analysis
+API. Findings, trends, profiles, recommendations, load-shifting scenarios, and
+alerts carry stable content identities and meter associations. AI alerts are
+marked `alert_source: "ai_engine"` and remain distinct from Business Logic
+threshold alerts marked `alert_source: "business_logic_threshold"`.
 
-## Future runtime integration
+## Runtime and API integration
 
-The consolidation branch will need to:
+`AnalysisService` loads one bounded, persistent telemetry result set for both
+Business Logic and optional AI processing. AI mode is selected with the
+additive `ai_analysis_mode` field on `POST /api/v1/analysis`:
 
-1. Retrieve complete raw telemetry through the persistence repository port.
-2. Select `RETROSPECTIVE_BATCH` or `LIVE_CAUSAL` explicitly.
-3. Supply a complete time range and hourly `AggregationSpec`.
-4. Decide how internal evidence and stable IDs should become public, if at all.
-5. Persist or publish derived results only through a future runtime service.
+- `retrospective_batch` includes batch-only profiles, wastage episodes,
+  load-shifting results, and recommendations.
+- `live_causal` emits chronological anomaly and spike results and omits those
+  retrospective operations.
+- AI requires `aggregation_interval_seconds: 3600`; the selected source range
+  remains half-open and uses persisted source interval metadata.
+- Typed responses include AI status and coverage evidence. AI output can be
+  present with `incomplete_coverage` when some complete hourly rows exist; its
+  summary then describes those rows, not the complete requested range.
+- An empty meter result is `empty`; missing/mixed/unsupported measurement
+  context is `unavailable_context`; insufficient baseline history is reported
+  separately. None of these states is treated as normal consumption.
 
-No AI results are persisted or exposed through REST/WebSocket routes in this
-phase.
+AI execution runs in a worker thread. It is not called from MQTT ingestion and
+does not modify raw telemetry or publish results over WebSocket. The API has no
+authentication in the academic prototype and is not intended for public
+exposure. Durable AI result storage, report downloads, and notification
+delivery are not implemented.

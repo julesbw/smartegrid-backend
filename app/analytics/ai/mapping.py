@@ -20,6 +20,15 @@ AI_ANALYSIS_INTERVAL_SECONDS = 3600
 SUPPORTED_SOURCE_INTERVALS = {900, 3600}
 
 
+class AIAnalysisContextError(ValueError):
+    """The selected meter lacks context required by the AI adapter."""
+
+    def __init__(self, meter_id: str, code: str, message: str):
+        self.meter_id = meter_id
+        self.code = code
+        super().__init__(message)
+
+
 def _temperature(readings: list[TelemetryReading]) -> float | None:
     values = [
         (reading.temperature_c, reading.interval_seconds)
@@ -50,8 +59,10 @@ def _window_row(
     source = [source_by_key[key] for key in window.source_keys]
     occupied = _occupancy(source)
     if occupied is None:
-        raise ValueError(
-            f"Missing occupancy context for {window.meter_id} {window.start}"
+        raise AIAnalysisContextError(
+            window.meter_id,
+            "missing_occupancy",
+            f"Missing occupancy context for {window.meter_id} {window.start}",
         )
 
     return {
@@ -97,12 +108,16 @@ def map_request_to_hourly_batches(
     }
     for meter_id, intervals in source_intervals.items():
         if not intervals.issubset(SUPPORTED_SOURCE_INTERVALS):
-            raise ValueError(
-                f"Unsupported AI source interval for {meter_id}: {sorted(intervals)}"
+            raise AIAnalysisContextError(
+                meter_id,
+                "unsupported_measurement_interval",
+                f"Unsupported AI source interval for {meter_id}: {sorted(intervals)}",
             )
         if len(intervals) > 1:
-            raise ValueError(
-                f"Mixed 900/3600-second observations are not supported for {meter_id}"
+            raise AIAnalysisContextError(
+                meter_id,
+                "mixed_measurement_intervals",
+                f"Mixed 900/3600-second observations are not supported for {meter_id}",
             )
 
     all_windows = aggregate_readings(
@@ -154,6 +169,8 @@ def map_request_to_hourly_batches(
             AIInputBatch(
                 meter_id=meter_id,
                 frame=frame,
+                start=request.start,
+                end=request.end,
                 source_interval_seconds=source_interval,
                 analysis_interval_seconds=AI_ANALYSIS_INTERVAL_SECONDS,
                 source_reading_count=len(readings),

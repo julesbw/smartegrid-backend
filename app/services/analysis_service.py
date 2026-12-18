@@ -8,6 +8,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from app.analytics.ai.adapter import AIEngineAdapter
+from app.analytics.ai.mapping import AIAnalysisContextError
+from app.analytics.ai.types import AIAnalysisMode, AIExecution
 from app.analytics.business.adapter import BusinessLogicAdapter
 from app.analytics.business.carbon import calculate_carbon_analysis
 from app.analytics.business.cost import calculate_cost_analysis
@@ -90,6 +93,7 @@ class MeterAnalysisMetadata:
 @dataclass(frozen=True)
 class AnalysisOutcome:
     analysis_mode: Literal["business_logic"]
+    ai_analysis_mode: Literal["retrospective_batch", "live_causal"] | None
     analysis_status: Literal["complete", "partial", "empty"]
     meter_ids: tuple[str, ...]
     start: datetime
@@ -100,6 +104,19 @@ class AnalysisOutcome:
     source_readings_by_meter: dict[str, int]
     analyzed_readings_by_meter: dict[str, int]
     metadata_by_meter: dict[str, MeterAnalysisMetadata]
+    ai_status_by_meter: dict[
+        str,
+        Literal[
+            "not_requested",
+            "complete",
+            "incomplete_coverage",
+            "insufficient_history",
+            "empty",
+            "unavailable_context",
+        ],
+    ]
+    ai_context_error_by_meter: dict[str, str | None]
+    ai_results_by_meter: dict[str, AIExecution]
     results: tuple[BusinessLogicResult, ...]
 
 
@@ -116,6 +133,7 @@ class AnalysisService:
         meter_repository: MeterRepository,
         adapter: BusinessLogicAdapter | None = None,
         *,
+        ai_adapter: AIEngineAdapter | None = None,
         tariff_provider: TariffProvider | None = None,
         carbon_provider: CarbonProvider | None = None,
         thresholds: dict[str, float] | None = None,
@@ -127,6 +145,7 @@ class AnalysisService:
             carbon_provider=carbon_provider,
             thresholds=thresholds or {},
         )
+        self.ai_adapter = ai_adapter or AIEngineAdapter()
 
     async def get_readings(
         self,
@@ -244,10 +263,18 @@ class AnalysisService:
         end: datetime,
         aggregation: AggregationSpec,
         analysis_mode: Literal["business_logic"] = "business_logic",
+        ai_analysis_mode: Literal["retrospective_batch", "live_causal"] | None = None,
     ) -> AnalysisOutcome:
         if analysis_mode != "business_logic":
             raise AnalysisRequestError(
                 f"Unsupported analysis mode: {analysis_mode}"
+            )
+        if (
+            ai_analysis_mode is not None
+            and aggregation.interval_seconds != 3600
+        ):
+            raise AnalysisRequestError(
+                "AI analysis requires aggregation_interval_seconds=3600"
             )
         identifiers = tuple(meter_ids)
         readings = await self.get_readings(identifiers, start, end)
@@ -379,8 +406,53 @@ class AnalysisService:
             else "partial"
         )
 
+        ai_status_by_meter = {
+            meter_id: "not_requested" for meter_id in identifiers
+        }
+        ai_context_error_by_meter: dict[str, str | None] = {
+            meter_id: None for meter_id in identifiers
+        }
+        ai_results_by_meter: dict[str, AIExecution] = {}
+        if ai_analysis_mode is not None:
+            ai_mode = AIAnalysisMode(ai_analysis_mode)
+            for meter_id in identifiers:
+                source_for_meter = readings_by_meter[meter_id]
+                if not source_for_meter:
+                    ai_status_by_meter[meter_id] = "empty"
+                    continue
+
+                meter_request = AnalyticsRequest(
+                    readings=tuple(source_for_meter),
+                    meter_ids=(meter_id,),
+                    start=start,
+                    end=end,
+                    aggregation=aggregation,
+                )
+                try:
+                    executions = await self.ai_adapter.analyze_with_evidence(
+                        meter_request,
+                        mode=ai_mode,
+                    )
+                except AIAnalysisContextError as error:
+                    ai_status_by_meter[meter_id] = "unavailable_context"
+                    ai_context_error_by_meter[meter_id] = error.code
+                    continue
+
+                execution = executions[0]
+                ai_results_by_meter[meter_id] = execution
+                if execution.insufficient_history:
+                    ai_status_by_meter[meter_id] = "insufficient_history"
+                elif (
+                    metadata_by_meter[meter_id].analysis_status != "complete"
+                    or execution.incomplete_window_count > 0
+                ):
+                    ai_status_by_meter[meter_id] = "incomplete_coverage"
+                else:
+                    ai_status_by_meter[meter_id] = "complete"
+
         return AnalysisOutcome(
             analysis_mode=analysis_mode,
+            ai_analysis_mode=ai_analysis_mode,
             analysis_status=analysis_status,
             meter_ids=identifiers,
             start=start,
@@ -391,6 +463,9 @@ class AnalysisService:
             source_readings_by_meter=source_counts,
             analyzed_readings_by_meter=analyzed_counts,
             metadata_by_meter=metadata_by_meter,
+            ai_status_by_meter=ai_status_by_meter,
+            ai_context_error_by_meter=ai_context_error_by_meter,
+            ai_results_by_meter=ai_results_by_meter,
             results=results,
         )
 

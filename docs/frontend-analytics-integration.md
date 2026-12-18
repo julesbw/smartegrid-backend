@@ -5,14 +5,17 @@
 - `GET /api/v1/summary` returns the existing aggregate energy summary for a
   time range and optional meter. Cost and emissions are nullable; anomaly
   count remains null.
-- `POST /api/v1/analysis` returns typed, read-only Business Logic analysis for
-  an explicit list of 1–10 meter IDs and a half-open time range. It accepts at
-  most 10,000 readings across the complete request and rejects larger input
-  with HTTP 413.
+- `POST /api/v1/analysis` returns typed, read-only Business Logic analysis and
+  optional AI results for an explicit list of 1–10 meter IDs and a half-open
+  time range. It accepts at most 10,000 readings across the complete request
+  and rejects larger input with HTTP 413.
 
-There are no report-download, notification, AI anomaly/alert, or recommendation
-endpoints. CSV/PDF report generation is available only as an internal on-demand
-service operation.
+AI anomalies, spikes, wastage findings, retrospective hourly profiles,
+recommendations, and AI alerts are nested in the selected meter's `ai_analysis`
+object when `ai_analysis_mode` is `retrospective_batch` or `live_causal`.
+Business Logic threshold alerts remain in the separate `alerts` array. There
+are no report-download or notification endpoints. CSV/PDF report generation
+is available only as an internal on-demand service operation.
 
 ## Analysis request
 
@@ -23,7 +26,8 @@ service operation.
   "end": "2026-01-01T01:00:00",
   "aggregation_interval_seconds": 900,
   "incomplete_window_policy": "include_partial",
-  "analysis_mode": "business_logic"
+  "analysis_mode": "business_logic",
+  "ai_analysis_mode": null
 }
 ~~~
 
@@ -31,7 +35,11 @@ service operation.
 be unique and known. `start` is inclusive and `end` exclusive. Use naive ISO
 timestamps with up to six fractional digits; the source timezone has not been
 verified. For adjacent rolling windows, reuse the previous end as the next
-start. Do not subtract milliseconds or assign a timezone.
+start. Do not subtract milliseconds or assign a timezone. Set
+`ai_analysis_mode` to `retrospective_batch` for historical profiles, wastage,
+load shifting, and recommendations; set it to `live_causal` for chronological
+anomaly and spike results. AI requires `aggregation_interval_seconds: 3600`.
+Null or omission skips AI.
 
 ## Presentation states and metadata
 
@@ -57,8 +65,12 @@ carbon is in kg/tonnes CO2e with factors in kg CO2e/kWh.
 
 Use `analysis_id` and per-meter `result_id` to identify returned results.
 Threshold alerts include `alert_id`, `meter_id`, and
-`alert_source: "business_logic_threshold"`. They are not AI anomalies. No
-recommendations or AI alert types are emitted.
+`alert_source: "business_logic_threshold"`. They are separate from AI
+findings and AI alerts, which have stable IDs and `meter_id` associations in
+`ai_analysis`. `ai_status` distinguishes `not_requested`, `complete`,
+`incomplete_coverage`, `insufficient_history`, `empty`, and
+`unavailable_context`. A non-null AI summary with `incomplete_coverage` covers
+only the complete hourly input rows, not the entire requested range.
 
 ## Limits and consistency
 
@@ -82,6 +94,11 @@ units, and full response field definitions, see the
 `interval_seconds` field is present in REST and WebSocket processed readings;
 the WebSocket event envelope remains unchanged. WebSocket events are not
 replayed, so recover missed history through REST.
+
+No AI result is published over WebSocket. The API does not expose report
+downloads, durable report jobs, or notification delivery. The analysis route
+has no authentication in this academic prototype and must remain on a private
+development network.
 
 No verified tariff timezone, export compensation rate, or meter-to-region
 carbon mapping is configured. Cost and carbon therefore remain null by

@@ -157,18 +157,26 @@ The request is a typed `AnalysisRequest`:
   "end": "2026-01-02T00:00:00",
   "aggregation_interval_seconds": 3600,
   "incomplete_window_policy": "include_partial",
-  "analysis_mode": "business_logic"
+  "analysis_mode": "business_logic",
+  "ai_analysis_mode": "retrospective_batch"
 }
 ~~~
 
 Meter selection, time range, aggregation interval, and incomplete-window policy
 are required. `analysis_mode` is optional and defaults to `business_logic`, the
-only implemented mode. Meter selection must contain 1–10 distinct known
-meters. `start` is inclusive and `end` exclusive; both timestamps must be
-naive because the source timezone has not been established. Up to microsecond
-timestamp precision is supported. Use adjacent boundaries directly without
-subtracting a unit of time. The interval is a positive number of seconds. The
+Business Logic mode. Meter selection must contain 1–10 distinct known meters.
+`start` is inclusive and `end` exclusive; both timestamps must be naive because
+the source timezone has not been established. Up to microsecond timestamp
+precision is supported. Use adjacent boundaries directly without subtracting
+a unit of time. The interval is a positive number of seconds. The
 incomplete-window policy is `exclude` or `include_partial`.
+
+Optional `ai_analysis_mode` selects `retrospective_batch` or `live_causal`;
+omission or null skips AI analysis. Selecting an AI mode requires a
+3600-second analysis interval. Results remain per meter, include explicit
+coverage and insufficiency states, and keep AI findings/alerts separate from
+Business Logic threshold alerts. See the analysis guide for all typed AI
+fields and exact examples.
 
 The request is read-only and selects persistent raw telemetry for the given
 meters and time range. It allows up to 10,000 matching readings across the
@@ -177,15 +185,16 @@ requests are rejected without truncation. See
 [analysis-api.md](../docs/analysis-api.md) for aggregation semantics, units,
 response fields, context provider rules, and error response bodies.
 
-The read-only response model is `AnalysisResponse`, with explicit analysis
-mode and interval, analyzed range, stable analysis and per-meter identities,
-per-meter statuses, persisted measurement interval metadata, coverage/counts,
-energy units, nullable cost/carbon totals and context statuses, and
-Business Logic threshold alerts with stable IDs and meter associations. It
-never mutates raw telemetry. Cost and carbon are null when context is missing,
-incomplete, or the selected readings do not completely cover the requested
-range. Alerts are distinct from AI anomaly results. The endpoint response is
-complete and not paginated.
+The read-only response model is `AnalysisResponse`, with explicit Business
+Logic mode and interval, optional AI mode, analyzed range, stable
+analysis/per-meter/AI identities, per-meter statuses, persisted measurement
+interval metadata, coverage/counts, energy units, nullable cost/carbon totals
+and context statuses, Business Logic threshold alerts, and optional typed AI
+summaries, profiles, findings, recommendations, and alerts. It never mutates
+raw telemetry. Cost and carbon are null when context is missing, incomplete,
+or the selected readings do not completely cover the requested range. AI
+alerts are distinct from threshold alerts. The endpoint response is complete
+and not paginated.
 
 Error responses:
 

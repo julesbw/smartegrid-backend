@@ -165,6 +165,7 @@ class AIConsumptionTrend:
     occupied: bool
     baseline: float | None
     anomaly: bool
+    spike: bool
     abnormal_spike: bool
     wastage: bool
 

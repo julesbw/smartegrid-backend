@@ -198,20 +198,25 @@ It returns a success envelope containing a summary, hourly profile, daily
 trends, consumption trends, load-shifting output, recommendations, and
 alerts. These are represented by the typed AI result classes.
 
-The adapter must therefore:
+The implemented adapter:
 
-- group a multi-meter request per meter;
-- map the integer backend occupancy value to a boolean only under an approved
-  domain rule;
-- aggregate 900-second source readings into complete 3600-second inputs when
-  hourly AI input is requested;
-- preserve the source interval rather than rewriting it; and
-- run the synchronous/pandas-heavy engine outside the MQTT callback, normally
-  through an async worker or thread adapter.
+- groups a multi-meter request per meter;
+- maps occupancy to `occupied=True` if any contributing source interval is
+  occupied, avoiding a false unoccupied-wastage result for partially occupied
+  hourly windows;
+- aggregates only complete 900-second source windows into 3600-second inputs,
+  and accepts 3600-second source records directly;
+- preserves the persisted measurement interval metadata;
+- rejects unsupported or mixed source intervals and missing occupancy as an
+  unavailable AI context; and
+- runs the synchronous/pandas-heavy engine in a worker thread.
 
-The Business Logic adapter is imported by the analysis service. AI Engine
-integration remains unimplemented; no AI alerts or recommendations are
-returned by the current API.
+`AnalysisService` connects both adapters to bounded persistent repository
+queries. `POST /api/v1/analysis` exposes optional typed AI summaries, profiles,
+trends, findings, recommendations, load-shifting results, and AI alerts.
+`retrospective_batch` and `live_causal` are explicit, separate modes. Business
+Logic threshold alerts remain separate from AI anomalies and alerts. No AI
+results are written to the telemetry repository or emitted over WebSocket.
 
 ## Timestamp policy
 
