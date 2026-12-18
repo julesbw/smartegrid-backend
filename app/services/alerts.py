@@ -1,6 +1,7 @@
-
-import math
+from decimal import Decimal
+from app.services.validation import finite_number
 import pandas as pd
+from app.services.validation import validate_numeric_columns, validate_required_columns
 
 from app.services.energy import get_valid_readings
 
@@ -10,10 +11,10 @@ def check_threshold(
     threshold: float
 ) -> bool:
 
-    if not math.isfinite(value):
+    if not finite_number(value):
         raise ValueError("Invalid measured value")
 
-    if not math.isfinite(threshold) or threshold <= 0:
+    if not finite_number(threshold) or threshold <= 0:
         raise ValueError("Invalid threshold")
 
     return value > threshold
@@ -27,14 +28,16 @@ def calculate_exceedance(
     if not check_threshold(value, threshold):
         return 0.0
 
-    return (value - threshold) / threshold * 100
+    # Preserve decimal boundaries such as 0.12 versus 0.10.
+    limit = Decimal(str(threshold))
+    return float((Decimal(str(value)) - limit) * 100 / limit)
 
 
 def classify_severity(
     exceedance: float
 ) -> str:
 
-    if not math.isfinite(exceedance) or exceedance < 0:
+    if not finite_number(exceedance) or exceedance < 0:
         raise ValueError("Invalid exceedance")
 
     if exceedance >= 50:
@@ -89,16 +92,18 @@ def detect_alerts(
 
     valid_data = get_valid_readings(data).copy()
 
+    validate_required_columns(valid_data, ["meter_id", "timestamp"])
     alerts = []
 
     for metric, threshold in thresholds.items():
 
-        if not math.isfinite(threshold) or threshold <= 0:
+        if not finite_number(threshold) or threshold <= 0:
             raise ValueError("Invalid threshold")
 
         if metric not in valid_data.columns:
             raise ValueError(f"Unknown metric: {metric}")
 
+        validate_numeric_columns(valid_data, [metric], allow_negative=True)
         exceeded = valid_data[
             valid_data[metric] > threshold
         ]

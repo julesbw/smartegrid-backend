@@ -91,3 +91,34 @@ individual_pdf = generate_pdf_report(
 )
 
 print(f"\nIndividual PDF: {individual_pdf}")
+
+
+comparison_pdf = generate_pdf_report(
+    data=df,
+    start_date="2026-01-06",
+    end_date="2026-01-06",
+    output_path="generated_reports/comparison_report.pdf",
+    meter_id=None,
+    emission_factor=0.074,
+    thresholds=thresholds,
+    include_comparison=True
+)
+
+print("\n--- COMPARISON PDF GENERATED ---")
+
+print(f"File: {comparison_pdf}")
+
+
+custom_pdf = generate_pdf_report(
+    data=df,
+    start_date="2026-01-04",
+    end_date="2026-01-06",
+    output_path="generated_reports/custom_comparison.pdf",
+    meter_id=None,
+    thresholds=thresholds,
+    include_comparison=True,
+    previous_start_date="2026-01-01",
+    previous_end_date="2026-01-03"
+)
+
+print(f"\nCustom comparison: {custom_pdf}")

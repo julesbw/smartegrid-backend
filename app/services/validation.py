@@ -1,6 +1,13 @@
 
+import math
+from numbers import Real
+
 import numpy as np
 import pandas as pd
+
+
+def finite_number(value) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def validate_required_columns(
@@ -8,6 +15,8 @@ def validate_required_columns(
     required_columns: list[str]
 ) -> None:
 
+    if not isinstance(data, pd.DataFrame) or not data.columns.is_unique:
+        raise ValueError("Expected a DataFrame with unique columns")
     missing = [
         column
         for column in required_columns
@@ -31,6 +40,7 @@ def filter_valid_readings(
     require_validation: bool = True
 ) -> pd.DataFrame:
 
+    validate_required_columns(data, [])
     if "is_valid" not in data.columns:
 
         if require_validation:
@@ -102,7 +112,7 @@ def validate_timestamps(
     result["timestamp"] = pd.to_datetime(
         result["timestamp"],
         utc=True,
-        errors="coerce"
+        errors="coerce", format="ISO8601"
     )
 
     if result["timestamp"].isna().any():
@@ -122,7 +132,8 @@ def remove_duplicate_readings(
     if data[keys].isna().any().any():
         raise ValueError("Missing reading identifiers")
 
-    # Remove completely identical readings
+    if not data["meter_id"].map(lambda v: isinstance(v, str) and bool(v.strip())).all():
+        raise ValueError("Invalid meter identifier")
     result = data.drop_duplicates().copy()
 
     # Reject conflicting readings with the same identity

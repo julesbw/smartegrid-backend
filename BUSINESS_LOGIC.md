@@ -5,7 +5,7 @@
 
 - Project: SmartEGrid
 - Stage: 3B — Business Logic
-- Developer: Daniela Pozos
+- Developer: Daniela Minely Pozos Angel
 - Branch: feature/business-logic
 - Language: Python
 
@@ -22,6 +22,7 @@ and API layers to facilitate testing and integration.
 
 | Module | Responsibility |
 |---|---|
+| analysis.py | Per-meter aggregation, threshold anomalies and advice |
 | energy.py | Energy calculations |
 | cost.py | Electricity costs and dynamic tariffs |
 | carbon.py | Carbon emission calculations |
@@ -303,83 +304,33 @@ Run performance and accuracy benchmarks:
 
     python benchmark_business_logic.py
 
-The planned test suite contains 131 tests across
-the mathematical services, alerts, reports,
-asynchronous processing and data validation.
+The branch initially collected 131 tests. The integrated suite collected
+and passed 199 on 18 December 2026. See [the validation record](docs/stage-3b.md)
+for test scope, measured benchmarks, API examples and integration gaps.
 
-The final passing count must be verified before merging.
+## 15. Analysis rules
 
-## 15. Benchmark Results
+`analyze(data, recorded=True)` expects the energy flow columns, meter ID,
+timestamp and power in watts. Recorded data also needs tariff band and rate.
+Simulation rows can omit is_valid. False and nullable missing flags are
+excluded before validating values. Malformed remaining data fails the batch.
+Timestamps with offsets are normalized to UTC. Naive times are treated as UTC.
+Equal rows for a meter and instant collapse, while conflicting rows raise
+ValueError. Individual scalar calculations can also accept reduced frames
+without identity columns, where duplicate detection is impossible.
 
-Dataset:
+Configured tariffs use Europe/Paris local time, including daylight saving.
+Peak starts inclusively and ends exclusively. Weekends override peak hours.
+Recorded rates take precedence in the CSV demo. The MQTT payload lacks rates,
+so live analysis uses the configured schedule. Grid import determines cost
+and carbon, even when consumption differs because of solar or storage.
 
-- 6,720 readings
-- 10 meters
-- 7 days
-
-Measured local performance:
-
-| Operation | Execution time |
-|---|---|
-| Data validation | 0.009705 s |
-| Energy calculations | 0.001498 s |
-| Cost calculations | 0.003319 s |
-| Carbon calculations | 0.000418 s |
-| Period comparison | 0.002932 s |
-| Alert detection | 0.004084 s |
-| Alert management | 0.066706 s |
-| Total data processing | 0.017872 s |
-| Total alert processing | 0.070791 s |
-| Concurrent PDF and CSV generation | 0.071187 s |
-
-Detected threshold breaches: 181
-
-Accuracy results:
-
-| Metric | Relative error |
-|---|---|
-| Theoretical electricity cost | 0.000069% |
-| Carbon emissions | 0.058303% |
-
-All five local benchmark checks passed.
-
-These results describe a local execution and do not
-represent end-to-end production performance.
-
-The carbon factor was selected using the simulation
-dataset. Independent validation remains necessary.
-
-## 16. Integration Requirements
-
-Backend integration:
-
-- PostgreSQL validated readings
-- Tariff configuration
-- Persistent alert storage
-- Persistent report metadata
-- REST API endpoints
-- Authorized report downloads
-- Notification delivery
-
-Frontend integration:
-
-- Energy summaries
-- Financial indicators
-- Carbon indicators
-- Period comparisons
-- Alert notifications
-- Threshold configuration
-- Tariff configuration
-- Report generation and download
-
-## 17. Current Limitations
-
-- Alert and report state is stored in memory.
-- API and database integration are pending.
-- Timestamp conventions require team confirmation.
-- Dynamic emission factors require an agreed source.
-- Export compensation requires confirmation.
-- Alert cooldown and thresholds are provisional.
-- Complete data coverage must be verified for comparisons.
-- End-to-end latency and concurrent-user performance
-  have not yet been validated.
+A threshold breach requires value > limit. Exceedance is
+100 × (value − limit) / limit. The dashboard counts distinct meter and UTC
+instant pairs exceeding 2 kWh or 5,000 W per interval. A single interval may
+produce two alerts. Each analysis request recomputes cooldown decisions over
+its selected window. No delivery is attempted. The most exceeded limit
+identifies equipment to investigate. Peak grid imports prompt a scheduling
+suggestion when an off-peak discount exists. For recorded data the highest
+observed off-peak rate must be below the lowest peak rate. These are rule-based
+recommendations with no claim of realized savings or AI classification.

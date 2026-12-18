@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartEGrid | Consumption</title>
+<style>
+body{font:16px/1.5 system-ui;background:#f0f5f4;color:#123c3b;margin:5vh auto;padding:0 5%;max-width:900px}
+section{background:white;border-radius:16px;padding:1.3rem;margin:1rem 0}
+h1,h2,p{margin:.5rem 0} h2{font-size:1.1rem} b{font-size:1.3rem}
+button,select{font:inherit;padding:.45rem .8rem;border:1px solid #14655e;border-radius:8px}
+button{color:white;background:#14655e} progress{width:55%;accent-color:#14766f;margin:0 2%}
+#metrics{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1rem}
+</style>
+<h1>SmartEGrid</h1>
+<select id="source" aria-label="Data source"><option value="demo">Simulation · 1–7 Jan 2026</option><option value="live">Live MQTT · since startup</option></select>
+<button onclick="loadData()">Refresh</button>
+<main id="panel" aria-live="polite"></main>
+<script>
+const source=document.querySelector('#source'), panel=document.querySelector('#panel');
+let request=0;
+function add(parent,tag,text){
+ const node=document.createElement(tag);node.textContent=text;parent.append(node);return node
+}
+async function loadData(){
+ const current=++request;
+ panel.textContent='Loading…';
+ try{
+ const response=await fetch('analysis?source='+source.value), d=await response.json();
+ if(current!==request)return;
+ if(!response.ok)throw Error(d.detail);
+ panel.replaceChildren();
+ const metrics=add(panel,'section','');metrics.id='metrics';
+ for(const [label,value] of Object.entries({
+ 'Consumption':d.energy.total_energy_kwh.toFixed(2)+' kWh',
+ 'Grid cost':'€'+d.cost.total_cost_eur.toFixed(2),
+ 'Emissions':d.carbon.carbon_emissions_kg_co2e.toFixed(2)+' kg CO₂e',
+ 'Flagged intervals':d.anomaly_count
+ })){const item=add(metrics,'div',label);add(item,'br','');add(item,'b',value)}
+ const chart=add(panel,'section','');add(chart,'h2','Consumption by meter · '+d.reading_count+' readings');
+ const max=Math.max(1,...Object.values(d.energy_by_meter_kwh));
+ for(const [id,kwh] of Object.entries(d.energy_by_meter_kwh)){
+ const row=add(chart,'div',id),bar=add(row,'progress','');bar.max=max;bar.value=kwh;
+ add(row,'span',kwh.toFixed(2)+' kWh')}
+ const actions=add(panel,'section','');add(actions,'h2',d.alerts.length+' threshold breaches · Suggested actions');
+ for(const tip of d.recommendations)add(actions,'p',tip);
+ if(!d.recommendations.length)add(actions,'p','No action indicated by these rules.');
+ for(const a of d.alerts.slice(-3))add(actions,'p',a.timestamp+' · '+a.meter_id+' · '+a.severity+' · '+a.message);
+ }catch(e){if(current===request)panel.textContent=e.message}
+}
+source.onchange=loadData;loadData();
+</script></html>

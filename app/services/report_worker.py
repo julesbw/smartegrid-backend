@@ -20,7 +20,7 @@ class ReportWorker:
         max_concurrent: int = 2
     ):
 
-        if max_concurrent < 1:
+        if type(max_concurrent) is not int or max_concurrent < 1:
             raise ValueError("Invalid concurrency limit")
 
         self.output_directory = Path(output_directory)

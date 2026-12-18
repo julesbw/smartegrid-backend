@@ -1,5 +1,5 @@
 
-import math
+from app.services.validation import finite_number
 import pandas as pd
 
 from app.services.energy import (
@@ -17,7 +17,7 @@ def calculate_absolute_variance(
     previous: float
 ) -> float:
 
-    if not math.isfinite(current) or not math.isfinite(previous):
+    if not finite_number(current) or not finite_number(previous):
         raise ValueError("Invalid input values")
 
     return current - previous

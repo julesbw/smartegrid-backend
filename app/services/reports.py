@@ -26,6 +26,7 @@ from app.services.alerts import (
 
 from pathlib import Path
 import pandas as pd
+from app.services.validation import validate_numeric_columns, validate_required_columns
 
 from app.services.energy import (
     get_valid_readings,
@@ -49,6 +50,7 @@ def filter_report_data(
 
     filtered_data = get_valid_readings(data).copy()
 
+    validate_required_columns(filtered_data, ["meter_id", "timestamp"])
     filtered_data["timestamp"] = pd.to_datetime(
         filtered_data["timestamp"],
         utc=True
@@ -153,6 +155,7 @@ def generate_csv_report(
         meter_id
     )
 
+    validate_numeric_columns(filtered_data, ["grid_import_kwh", "energy_kwh", "tariff_rate_eur_per_kwh"])
     filtered_data["grid_cost_eur"] = (
         filtered_data["grid_import_kwh"] *
         filtered_data["tariff_rate_eur_per_kwh"]

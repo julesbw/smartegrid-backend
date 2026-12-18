@@ -4,6 +4,35 @@ Backend and IoT simulation infrastructure for SmartEGrid, an intelligent energy 
 
 The project simulates virtual smart meters using a synthetic energy dataset, publishes telemetry through MQTT, and validates incoming measurements using Pydantic.
 
+## Stage 3B demo and verification
+
+SmartEGrid is an ECE Paris prototype. Daniela Minely Pozos Angel's business
+logic turns interval readings into energy, grid costs, emissions, comparisons,
+alerts and optimization advice. See [business rules](BUSINESS_LOGIC.md) and
+[validation, API handoff and submission checklist](docs/stage-3b.md).
+
+From the repository root with Python 3.14 and Docker running, use these commands
+for a local demo. Skip environment creation if you already have one.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pip check
+python -m pytest -q
+python benchmark_business_logic.py
+docker compose up -d mosquitto
+python -m uvicorn app.main:app --workers 1
+```
+
+Open [the dashboard](http://127.0.0.1:8000/api/v1/dashboard) for the recorded
+week. See [Swagger](http://127.0.0.1:8000/docs) for requests and schemas.
+For live data, activate the environment in another terminal, run
+`PUBLISH_INTERVAL=0.1 python -m simulator.main`, choose Live MQTT and refresh.
+No credentials or environment variables are required locally. Run
+`python demo_reports.py` or `python demo_async_reports.py` to write local
+reports under `generated_reports/`. Tests and benchmarks run without Docker.
+
 ## Current Features
 
 - MQTT communication using Eclipse Mosquitto.
@@ -15,6 +44,9 @@ The project simulates virtual smart meters using a synthetic energy dataset, pub
 - Structured telemetry validation with Pydantic.
 - Invalid message rejection and application logging.
 - Configurable simulation speed.
+- FastAPI REST endpoints for meters, readings, and energy summaries.
+- In-memory telemetry storage with duplicate protection.
+- Real-time telemetry events over WebSocket.
 
 ## Architecture
 
@@ -34,10 +66,20 @@ Energy Dataset (CSV)
   Mosquitto Broker
         |
         v
-   MQTT Subscriber
+  FastAPI MQTT Consumer
         |
         v
- Pydantic Validation
+  TelemetryService
+     |
+     +---------> In-memory repository
+     |
+     +---------> ConnectionManager
+                       |
+                       v
+                WebSocket clients
+     |
+     v
+ REST endpoints
 ```
 
 ## Project Structure
@@ -46,9 +88,14 @@ Energy Dataset (CSV)
 smartegrid-backend/
 ├── app/
 │   ├── mqtt/
+│   │   ├── consumer.py
 │   │   └── subscriber.py
+│   ├── services/
+│   ├── repositories/
+│   ├── websocket/
+│   │   ├── manager.py
+│   │   └── router.py
 │   └── schemas/
-│       └── telemetry.py
 ├── simulator/
 │   ├── data_loader.py
 │   ├── meter.py
@@ -58,6 +105,8 @@ smartegrid-backend/
 │   └── energy_readings_7d.csv
 ├── mosquitto/
 │   └── mosquitto.conf
+├── scripts/
+│   └── test_websocket.py
 ├── docker-compose.yml
 ├── requirements.txt
 ├── .gitignore
@@ -77,7 +126,7 @@ smartegrid-backend/
 
 ## Prerequisites
 
-- Python 3.10 or later.
+- Python 3.14 (tested on 3.14.8).
 - Docker and Docker Compose.
 - Git.
 
@@ -97,15 +146,17 @@ git --version
 ### 1. Clone the repository
 
 ```bash
-git clone <https://github.com/julesbw/smartegrid-backend>
+git clone -b feature/business-logic https://github.com/julesbw/smartegrid-backend.git
 cd smartegrid-backend
 ```
 
-### 2. Create a virtual environment
+### 2. Create or activate the virtual environment
 
 ```bash
 python3 -m venv .venv
 ```
+
+If `.venv` already exists, skip the creation command.
 
 Activate the environment on macOS or Linux:
 
@@ -122,7 +173,6 @@ On Windows (PowerShell):
 ### 3. Install dependencies
 
 ```bash
-python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
@@ -182,27 +232,43 @@ The MQTT broker is available at:
 127.0.0.1:1883
 ```
 
-### Step 2: Start the MQTT subscriber
+### Step 2: Start the FastAPI backend
 
 Open a terminal and activate the virtual environment.
 
 ```bash
 source .venv/bin/activate
-python -m app.mqtt.subscriber
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
 Expected output:
 
 ```text
-INFO | Connected to MQTT broker
-INFO | Listening to smartegrid/meters/+/telemetry
+INFO | MQTT consumer started
 ```
 
 Keep this terminal running.
 
-### Step 3: Start the simulator
+The backend owns the MQTT consumer, REST API, and WebSocket endpoint. Use one
+worker because the current telemetry repository and connection manager are
+in-memory.
 
-Open a second terminal and activate the virtual environment.
+### Step 3: Connect a WebSocket client
+
+Open another terminal and run:
+
+```bash
+source .venv/bin/activate
+python scripts/test_websocket.py
+```
+
+The client connects to `ws://localhost:8000/ws/live` and prints each JSON
+event. It is intentionally a single-connection diagnostic utility; a
+frontend should implement automatic reconnection.
+
+### Step 4: Start the simulator
+
+Open another terminal and activate the virtual environment.
 
 ```bash
 source .venv/bin/activate
@@ -231,13 +297,23 @@ Simulation cycle: 1
 ...
 ```
 
-The subscriber should simultaneously display validated
+If the standalone validation subscriber is running, it displays validated
 telemetry messages:
 
 ```text
 INFO | [VALID] M001 | 2026-01-01T00:00:00
 INFO | [VALID] M002 | 2026-01-01T00:00:00
 ...
+```
+
+When the simulator publishes valid readings, the backend stores them and the
+WebSocket client prints `telemetry.updated` events.
+
+The standalone validation subscriber remains available for MQTT-only
+diagnostics:
+
+```bash
+python -m app.mqtt.subscriber
 ```
 
 ## Simulation Behavior
@@ -380,9 +456,65 @@ docker compose exec mosquitto mosquitto_pub -h localhost -t "smartegrid/meters/M
 The subscriber should report a validation error
 and continue processing subsequent messages.
 
+## WebSocket Live Telemetry
+
+The live endpoint is:
+
+```text
+ws://localhost:8000/ws/live
+```
+
+The backend currently publishes `telemetry.updated` events. Each event has
+this envelope:
+
+```json
+{
+  "type": "telemetry.updated",
+  "version": "1.0",
+  "data": [
+    {
+      "meter_id": "M001",
+      "building_type": "Home",
+      "timestamp": "2026-01-01T00:00:00",
+      "power_w": 314.47,
+      "energy_kwh": 0.07862,
+      "solar_generation_kwh": 0.0,
+      "tariff_band": null,
+      "estimated_cost_eur": null,
+      "grid_emissions_kg_co2e": null,
+      "anomaly": null,
+      "anomaly_type": null
+    }
+  ]
+}
+```
+
+The contract permits one or more processed readings in `data`; the current
+MQTT pipeline publishes one reading per event. Duplicate readings, invalid
+readings, and timezone-aware measurement timestamps are not published.
+
+Each connected client has an independent bounded outbound queue with a
+maximum of 256 events. Broadcasting uses non-blocking queue insertion, so a
+slow client cannot block MQTT ingestion or other clients. A client whose
+queue overflows, or whose send takes more than 10 seconds, is closed with
+WebSocket code `1013` and should reconnect.
+
+WebSocket delivery is not a durable event log. After connecting or
+reconnecting, the frontend must retrieve the latest state from:
+
+```text
+GET http://localhost:8000/api/v1/meters/latest
+```
+
+It can use the historical readings endpoint for a time range when required.
+The frontend must merge each incoming reading independently by `meter_id`;
+it must not replace the complete meter state with the contents of every
+event. It must also ignore a reading when its timestamp is older than the
+newer reading already stored for that meter.
+
 ## Stopping the Project
 
-Stop the simulator and subscriber using:
+Stop the backend, simulator, and optional standalone subscriber using:
 
 ```text
 Ctrl + C
@@ -438,15 +570,15 @@ at the root of the repository and that
 - [x] Virtual smart meters
 - [x] Multi-meter simulation
 - [x] Pydantic telemetry validation
+- [x] FastAPI REST endpoints
+- [x] Real-time WebSocket communication
+- [x] Automated unit and integration-oriented tests
 - [ ] PostgreSQL integration
 - [ ] SQLAlchemy models
 - [ ] Alembic database migrations
 - [ ] Persistent telemetry storage
-- [ ] FastAPI REST endpoints
-- [ ] Real-time WebSocket communication
 - [ ] Interactive virtual meters
 - [ ] AI integration
-- [ ] Automated testing
 
 ## Security
 
@@ -459,10 +591,14 @@ and encrypted communication.
 
 ## Current Development Status
 
-The MQTT simulation and telemetry validation pipeline
-is operational.
+The MQTT simulation, telemetry validation pipeline,
+REST API, and initial real-time WebSocket integration
+are operational.
 
-Database persistence, HTTP API endpoints, and real-time
-frontend integration are currently pending.
+Telemetry is currently stored in memory and is lost when
+the single backend worker stops. WebSocket events are not
+replayed after disconnection. Stage 3B analytics are served separately at
+`/api/v1/analysis`. Authentication, authorization, external notifications
+and multi-worker coordination remain open.
 
 This project is under active development.

@@ -1,6 +1,7 @@
 
-import math
+from app.services.validation import finite_number
 import pandas as pd
+from app.services.validation import validate_numeric_columns
 
 from app.services.energy import (
     get_valid_readings,
@@ -13,7 +14,7 @@ def calculate_carbon_emissions(
     emission_factor: float
 ) -> float:
 
-    if not math.isfinite(emission_factor) or emission_factor < 0:
+    if not finite_number(emission_factor) or emission_factor < 0:
         raise ValueError("Invalid emission factor")
 
     grid_energy = calculate_grid_import(data)
@@ -28,10 +29,11 @@ def calculate_dynamic_carbon_emissions(
 
     valid_data = get_valid_readings(data)
 
+    validate_numeric_columns(valid_data, ["grid_import_kwh", factor_column])
     factors = valid_data[factor_column]
 
     if not factors.map(
-        lambda value: math.isfinite(value) and value >= 0
+        lambda value: finite_number(value) and value >= 0
     ).all():
         raise ValueError("Invalid emission factors")
 
@@ -48,6 +50,7 @@ def calculate_reference_emissions(
 
     valid_data = get_valid_readings(data)
 
+    validate_numeric_columns(valid_data, ["grid_emissions_kg_co2e"])
     return float(
         valid_data["grid_emissions_kg_co2e"].sum()
     )

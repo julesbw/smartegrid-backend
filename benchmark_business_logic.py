@@ -30,16 +30,7 @@ def measure_execution(name, function, *args, **kwargs):
 def calculate_accuracy_error(calculated, reference):
 
     if reference == 0:
-        return 0.0 if calculated == 0 else None
-
-    return abs(
-        calculated - reference
-    ) / abs(reference) * 100
-
-def calculate_accuracy_error(calculated, reference):
-
-    if reference == 0:
-        return 0.0 if calculated == 0 else None
+        return 0.0 if calculated == 0 else float("inf")
 
     return abs(calculated - reference) / abs(reference) * 100
 
@@ -226,12 +217,12 @@ async def main():
 
     print(
         "Data processing:",
-        "PASS" if processing_time < 10 else "FAIL"
+        "PASS" if processing_time <= 10 else "FAIL"
     )
 
     print(
         "Alert processing:",
-        "PASS" if alert_time < 15 else "FAIL"
+        "PASS" if alert_time <= 15 else "FAIL"
     )
 
     print(

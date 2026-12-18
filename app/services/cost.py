@@ -1,6 +1,7 @@
 
 import pandas as pd
-import math
+from app.services.validation import validate_numeric_columns, validate_required_columns, validate_timestamps
+from app.services.validation import finite_number
 
 from app.services.energy import get_valid_readings
 
@@ -19,6 +20,12 @@ def calculate_cost_summary(
 
     valid_data = get_valid_readings(data).copy()
 
+    validate_numeric_columns(valid_data, ["energy_kwh", "grid_import_kwh", "grid_export_kwh"])
+    if use_dataset_tariffs:
+        validate_required_columns(valid_data, ["tariff_band"])
+        validate_numeric_columns(valid_data, ["tariff_rate_eur_per_kwh"])
+    else:
+        validate_required_columns(valid_data, ["timestamp"])
     rates = [
         peak_rate,
         off_peak_rate,
@@ -26,7 +33,7 @@ def calculate_cost_summary(
         export_rate
     ]
 
-    if any(not math.isfinite(r) or r < 0 for r in rates):
+    if any(not finite_number(r) or r < 0 for r in rates):
         raise ValueError("Invalid electricity tariff")
 
     if use_dataset_tariffs:
@@ -41,16 +48,18 @@ def calculate_cost_summary(
     else:
 
         # Apply configurable tariffs
-        if not 0 <= peak_start < peak_end <= 24:
+        if (type(peak_start) is not int or type(peak_end) is not int
+                or not 0 <= peak_start < peak_end <= 24):
             raise ValueError("Invalid peak schedule")
 
-        valid_data["timestamp"] = pd.to_datetime(
-            valid_data["timestamp"],
-            utc=True
-        ).dt.tz_convert(timezone)
-
-        hour = valid_data["timestamp"].dt.hour
-        weekday = valid_data["timestamp"].dt.dayofweek
+        if not isinstance(timezone, str) or not timezone:
+            raise ValueError("Invalid tariff timezone")
+        try:
+            local = validate_timestamps(valid_data)["timestamp"].dt.tz_convert(timezone)
+        except KeyError as exc:
+            raise ValueError("Unknown tariff timezone") from exc
+        hour = local.dt.hour
+        weekday = local.dt.day_of_week
 
         weekend_mask = weekday >= 5
 
@@ -61,7 +70,7 @@ def calculate_cost_summary(
         )
 
         valid_data["band"] = "off_peak"
-        valid_data["rate"] = off_peak_rate
+        valid_data["rate"] = float(off_peak_rate)
 
         valid_data.loc[peak_mask, "band"] = "peak"
         valid_data.loc[peak_mask, "rate"] = peak_rate
@@ -71,7 +80,7 @@ def calculate_cost_summary(
 
     # Validate selected tariffs
     if not valid_data["rate"].map(
-        lambda r: math.isfinite(r) and r >= 0
+        lambda r: finite_number(r) and r >= 0
     ).all():
         raise ValueError("Invalid tariff rates")
 
