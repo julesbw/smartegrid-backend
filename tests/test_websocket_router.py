@@ -31,6 +31,7 @@ def create_event() -> TelemetryUpdatedEvent:
                 meter_id="M001",
                 building_type="Home",
                 timestamp="2026-01-01T00:00:00",
+                interval_seconds=900,
                 power_w=314.47,
                 energy_kwh=0.07862,
                 solar_generation_kwh=0.0

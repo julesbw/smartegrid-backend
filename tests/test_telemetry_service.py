@@ -79,6 +79,7 @@ class TestTelemetryService(
         self.assertEqual(stored.grid_import_kwh, 0.6)
         self.assertEqual(stored.grid_export_kwh, 0.1)
         self.assertEqual(stored.published_at, reading.published_at)
+        self.assertEqual(processed.interval_seconds, 3600)
 
         self.assertNotIn("occupancy", processed.model_dump())
         self.assertIsNone(processed.estimated_cost_eur)

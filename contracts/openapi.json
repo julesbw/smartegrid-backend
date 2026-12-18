@@ -15,12 +15,25 @@
             ],
             "title": "Action"
           },
+          "alert_id": {
+            "title": "Alert Id",
+            "type": "string"
+          },
+          "alert_source": {
+            "const": "business_logic_threshold",
+            "title": "Alert Source",
+            "type": "string"
+          },
           "alert_type": {
             "title": "Alert Type",
             "type": "string"
           },
           "message": {
             "title": "Message",
+            "type": "string"
+          },
+          "meter_id": {
+            "title": "Meter Id",
             "type": "string"
           },
           "severity": {
@@ -34,6 +47,9 @@
           }
         },
         "required": [
+          "alert_id",
+          "meter_id",
+          "alert_source",
           "alert_type",
           "severity",
           "timestamp",
@@ -105,19 +121,30 @@
         "additionalProperties": false,
         "properties": {
           "aggregation_interval_seconds": {
+            "description": "Positive target Business Logic window duration in seconds.",
             "exclusiveMinimum": 0.0,
             "title": "Aggregation Interval Seconds",
             "type": "integer"
           },
+          "analysis_mode": {
+            "const": "business_logic",
+            "default": "business_logic",
+            "description": "The only implemented analysis mode.",
+            "title": "Analysis Mode",
+            "type": "string"
+          },
           "end": {
+            "description": "Naive ISO 8601 exclusive upper boundary. The query uses [start, end) and supports microsecond precision.",
             "format": "date-time",
             "title": "End",
             "type": "string"
           },
           "incomplete_window_policy": {
-            "$ref": "#/components/schemas/IncompleteWindowPolicy"
+            "$ref": "#/components/schemas/IncompleteWindowPolicy",
+            "description": "Whether incomplete aligned windows contribute energy results. Financial and emissions totals remain null for incomplete range coverage."
           },
           "meter_ids": {
+            "description": "1 to 10 distinct, known meter IDs to analyze.",
             "items": {
               "type": "string"
             },
@@ -127,6 +154,7 @@
             "type": "array"
           },
           "start": {
+            "description": "Naive ISO 8601 inclusive lower boundary. Up to microsecond precision is supported; historical timezone is unknown.",
             "format": "date-time",
             "title": "Start",
             "type": "string"
@@ -148,6 +176,31 @@
           "aggregation_interval_seconds": {
             "title": "Aggregation Interval Seconds",
             "type": "integer"
+          },
+          "analysis_id": {
+            "description": "Stable content identity for an identical analysis result.",
+            "title": "Analysis Id",
+            "type": "string"
+          },
+          "analysis_interval_seconds": {
+            "description": "Target analysis window duration in seconds.",
+            "title": "Analysis Interval Seconds",
+            "type": "integer"
+          },
+          "analysis_mode": {
+            "const": "business_logic",
+            "description": "Mode used to produce this response.",
+            "title": "Analysis Mode",
+            "type": "string"
+          },
+          "analysis_status": {
+            "enum": [
+              "complete",
+              "partial",
+              "empty"
+            ],
+            "title": "Analysis Status",
+            "type": "string"
           },
           "analyzed_reading_count": {
             "minimum": 0.0,
@@ -188,9 +241,13 @@
           }
         },
         "required": [
+          "analysis_id",
+          "analysis_mode",
+          "analysis_status",
           "meter_ids",
           "start",
           "end",
+          "analysis_interval_seconds",
           "aggregation_interval_seconds",
           "incomplete_window_policy",
           "source_reading_count",
@@ -591,6 +648,22 @@
             "title": "Alerts",
             "type": "array"
           },
+          "analysis_status": {
+            "enum": [
+              "complete",
+              "incomplete",
+              "insufficient_history",
+              "empty"
+            ],
+            "title": "Analysis Status",
+            "type": "string"
+          },
+          "analyzed_coverage_seconds": {
+            "description": "Sum of observation durations included by the window policy, in seconds.",
+            "minimum": 0.0,
+            "title": "Analyzed Coverage Seconds",
+            "type": "integer"
+          },
           "analyzed_reading_count": {
             "minimum": 0.0,
             "title": "Analyzed Reading Count",
@@ -606,6 +679,23 @@
               }
             ]
           },
+          "carbon_status": {
+            "enum": [
+              "available",
+              "unavailable_context",
+              "insufficient_context",
+              "incomplete_coverage",
+              "insufficient_history",
+              "empty"
+            ],
+            "title": "Carbon Status",
+            "type": "string"
+          },
+          "complete_window_count": {
+            "minimum": 0.0,
+            "title": "Complete Window Count",
+            "type": "integer"
+          },
           "cost": {
             "anyOf": [
               {
@@ -616,26 +706,97 @@
               }
             ]
           },
+          "cost_status": {
+            "enum": [
+              "available",
+              "unavailable_context",
+              "insufficient_context",
+              "incomplete_coverage",
+              "insufficient_history",
+              "empty"
+            ],
+            "title": "Cost Status",
+            "type": "string"
+          },
           "energy": {
             "$ref": "#/components/schemas/EnergyAnalysisResponse"
+          },
+          "incomplete_window_count": {
+            "minimum": 0.0,
+            "title": "Incomplete Window Count",
+            "type": "integer"
+          },
+          "measurement_interval_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Persisted source interval when all selected readings agree; null for mixed intervals or no readings.",
+            "title": "Measurement Interval Seconds"
+          },
+          "measurement_intervals_seconds": {
+            "description": "Sorted distinct intervals copied from persisted readings, in seconds.",
+            "items": {
+              "type": "integer"
+            },
+            "title": "Measurement Intervals Seconds",
+            "type": "array"
           },
           "meter_id": {
             "title": "Meter Id",
             "type": "string"
           },
+          "result_id": {
+            "title": "Result Id",
+            "type": "string"
+          },
+          "source_coverage_ratio": {
+            "description": "Source duration divided by requested range duration, capped at 1.0.",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Source Coverage Ratio",
+            "type": "number"
+          },
+          "source_coverage_seconds": {
+            "description": "Sum of selected persisted observation durations, in seconds.",
+            "minimum": 0.0,
+            "title": "Source Coverage Seconds",
+            "type": "integer"
+          },
           "source_reading_count": {
             "minimum": 0.0,
             "title": "Source Reading Count",
             "type": "integer"
+          },
+          "window_count": {
+            "minimum": 0.0,
+            "title": "Window Count",
+            "type": "integer"
           }
         },
         "required": [
+          "result_id",
           "meter_id",
+          "analysis_status",
           "source_reading_count",
           "analyzed_reading_count",
+          "measurement_intervals_seconds",
+          "source_coverage_seconds",
+          "source_coverage_ratio",
+          "analyzed_coverage_seconds",
+          "window_count",
+          "complete_window_count",
+          "incomplete_window_count",
           "energy",
           "cost",
+          "cost_status",
           "carbon",
+          "carbon_status",
           "alerts"
         ],
         "title": "MeterAnalysisResponse",
@@ -724,6 +885,11 @@
             ],
             "title": "Grid Emissions Kg Co2E"
           },
+          "interval_seconds": {
+            "exclusiveMinimum": 0.0,
+            "title": "Interval Seconds",
+            "type": "integer"
+          },
           "meter_id": {
             "minLength": 1,
             "title": "Meter Id",
@@ -760,6 +926,7 @@
           "meter_id",
           "building_type",
           "timestamp",
+          "interval_seconds",
           "power_w",
           "energy_kwh",
           "solar_generation_kwh"
@@ -887,6 +1054,7 @@
   "paths": {
     "/api/v1/analysis": {
       "post": {
+        "description": "Read-only, on-demand Business Logic analysis for 1\u201310 distinct known meters over a required naive `[start, end)` range. Timestamps support microsecond precision; no timezone is inferred. The request-wide limit is 10,000 readings and oversized requests are rejected with 413. SQLite reads one transaction snapshot and PostgreSQL uses REPEATABLE READ; custom fallback repositories use bounded pages and count checks. The unpaginated response reports analysis mode and interval, statuses, persisted measurement intervals, coverage, units, nullable complete cost/carbon totals, and Business Logic threshold alerts. It does not modify telemetry or return AI anomalies.",
         "operationId": "analyze_readings_api_v1_analysis_post",
         "requestBody": {
           "content": {
@@ -917,7 +1085,7 @@
                 }
               }
             },
-            "description": "Unknown meter or no readings in the selected range"
+            "description": "Unknown meter"
           },
           "409": {
             "content": {

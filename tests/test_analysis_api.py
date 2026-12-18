@@ -20,8 +20,9 @@ from app.analytics.business.providers import (
     TariffQuote,
 )
 from app.contracts.intervals import AggregationSpec
-from app.api.dependencies import get_analysis_service
+from app.api.dependencies import get_analysis_service, get_telemetry_service
 from app.api.v1.endpoints.analysis import router as analysis_router
+from app.api.v1.endpoints.telemetry import router as telemetry_router
 from app.core.config import BUILDING_METADATA_PATH
 from app.db.engine import create_database
 from app.db.metadata import initialize_meter_metadata
@@ -36,6 +37,7 @@ from app.services.analysis_service import (
     AnalysisTooLargeError,
 )
 from app.services.summary_service import EnergySummaryService
+from app.services.telemetry_service import TelemetryService
 from tests.test_telemetry_repository import create_reading
 
 
@@ -73,7 +75,11 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
 
         self.app = FastAPI()
         self.app.include_router(analysis_router, prefix="/api/v1")
+        self.app.include_router(telemetry_router, prefix="/api/v1")
         self.app.dependency_overrides[get_analysis_service] = lambda: self.service
+        self.app.dependency_overrides[get_telemetry_service] = lambda: TelemetryService(
+            self.readings, self.meters
+        )
         self.client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=self.app),
             base_url="http://test",
@@ -143,7 +149,88 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item["cost"] is None for item in body["results"]))
         self.assertTrue(all(item["carbon"] is None for item in body["results"]))
         self.assertTrue(all("anomaly" not in item for item in body["results"]))
+        self.assertEqual(body["analysis_mode"], "business_logic")
+        self.assertEqual(body["analysis_interval_seconds"], 900)
+        self.assertEqual(body["results"][0]["measurement_interval_seconds"], 900)
+        self.assertEqual(
+            body["results"][0]["measurement_intervals_seconds"], [900]
+        )
+        self.assertEqual(
+            body["results"][0]["cost_status"], "unavailable_context"
+        )
         self.assertEqual(await self.readings.count(), before)
+
+    async def test_rest_readings_and_latest_expose_persisted_measurement_interval(self):
+        reading = create_reading(timestamp="2026-01-01T00:00:00")
+        reading.interval_seconds = 3600
+        self.assertTrue(await self.readings.save(reading))
+
+        historical = await self.client.get(
+            "/api/v1/readings",
+            params={
+                "meter_id": "M001",
+                "start": "2026-01-01T00:00:00",
+                "end": "2026-01-01T01:00:00",
+            },
+        )
+        latest = await self.client.get("/api/v1/meters/latest")
+
+        self.assertEqual(historical.status_code, 200, historical.text)
+        self.assertEqual(historical.json()["data"][0]["interval_seconds"], 3600)
+        self.assertEqual(latest.status_code, 200, latest.text)
+        self.assertEqual(latest.json()["data"][0]["interval_seconds"], 3600)
+
+    async def test_historical_api_preserves_microsecond_half_open_boundaries(self):
+        for timestamp in (
+            "2026-01-01T00:00:00.000001",
+            "2026-01-01T00:00:00.000002",
+            "2026-01-01T00:00:00.000003",
+            "2026-01-01T00:00:00.000004",
+        ):
+            await self.add_reading("M001", timestamp)
+
+        response = await self.client.get(
+            "/api/v1/readings",
+            params={
+                "meter_id": "M001",
+                "start": "2026-01-01T00:00:00.000002",
+                "end": "2026-01-01T00:00:00.000004",
+                "limit": 10,
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [item["timestamp"] for item in response.json()["data"]],
+            [
+                "2026-01-01T00:00:00.000002",
+                "2026-01-01T00:00:00.000003",
+            ],
+        )
+
+    async def test_analysis_preserves_microsecond_exclusive_end_boundary(self):
+        first = create_reading(timestamp="2026-01-01T00:00:00.000001")
+        first.interval_seconds = 1
+        at_end = create_reading(timestamp="2026-01-01T00:00:01.000001")
+        at_end.interval_seconds = 1
+        self.assertTrue(await self.readings.save(first))
+        self.assertTrue(await self.readings.save(at_end))
+
+        response = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                start="2026-01-01T00:00:00.000001",
+                end="2026-01-01T00:00:01.000001",
+                interval=3600,
+                policy="include_partial",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["source_reading_count"], 1)
+        self.assertEqual(
+            response.json()["results"][0]["measurement_interval_seconds"], 1
+        )
 
     async def test_explicit_provider_coverage_produces_cost_and_carbon_results(self):
         first = await self.add_reading("M001", "2026-01-01T00:00:00")
@@ -170,6 +257,8 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()["results"][0]
+        self.assertTrue(response.json()["analysis_id"])
+        self.assertTrue(result["result_id"])
         self.assertIsNotNone(result["cost"])
         self.assertIsNotNone(result["carbon"])
         self.assertGreater(result["carbon"]["carbon_emissions_kg_co2e"], 0)
@@ -177,7 +266,31 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(
             all(alert["alert_type"].startswith("threshold_") for alert in result["alerts"])
         )
+        self.assertTrue(all(alert["alert_id"] for alert in result["alerts"]))
+        self.assertTrue(
+            all(alert["meter_id"] == "M001" for alert in result["alerts"])
+        )
+        self.assertTrue(
+            all(
+                alert["alert_source"] == "business_logic_threshold"
+                for alert in result["alerts"]
+            )
+        )
         self.assertNotIn("anomaly", result)
+
+        repeated = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(end="2026-01-01T00:30:00"),
+        )
+        self.assertEqual(repeated.status_code, 200, repeated.text)
+        self.assertEqual(repeated.json()["analysis_id"], response.json()["analysis_id"])
+        self.assertEqual(
+            repeated.json()["results"][0]["result_id"], result["result_id"]
+        )
+        self.assertEqual(
+            [alert["alert_id"] for alert in repeated.json()["results"][0]["alerts"]],
+            [alert["alert_id"] for alert in result["alerts"]],
+        )
 
     async def test_partial_provider_coverage_keeps_entire_result_null(self):
         first = await self.add_reading("M001", "2026-01-01T00:00:00")
@@ -202,6 +315,56 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
         result = response.json()["results"][0]
         self.assertIsNone(result["cost"])
         self.assertIsNone(result["carbon"])
+        self.assertEqual(result["cost_status"], "insufficient_context")
+        self.assertEqual(result["carbon_status"], "insufficient_context")
+
+    async def test_insufficient_history_and_mixed_measurement_intervals_are_explicit(self):
+        short = create_reading(timestamp="2026-01-01T00:00:00")
+        self.assertTrue(await self.readings.save(short))
+
+        insufficient = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                start="2026-01-01T00:00:00",
+                end="2026-01-01T01:00:00",
+                interval=3600,
+                policy="exclude",
+            ),
+        )
+
+        self.assertEqual(insufficient.status_code, 200, insufficient.text)
+        result = insufficient.json()["results"][0]
+        self.assertEqual(result["analysis_status"], "insufficient_history")
+        self.assertEqual(result["source_reading_count"], 1)
+        self.assertEqual(result["analyzed_reading_count"], 0)
+        self.assertEqual(result["measurement_interval_seconds"], 900)
+        self.assertEqual(result["incomplete_window_count"], 1)
+        self.assertEqual(result["cost_status"], "insufficient_history")
+        self.assertIsNone(result["cost"])
+
+        hourly = create_reading(timestamp="2026-01-01T01:00:00")
+        hourly.interval_seconds = 3600
+        self.assertTrue(await self.readings.save(hourly))
+        mixed = await self.client.post(
+            "/api/v1/analysis",
+            json=self.request_body(
+                start="2026-01-01T00:00:00",
+                end="2026-01-01T02:00:00",
+                interval=3600,
+                policy="include_partial",
+            ),
+        )
+
+        self.assertEqual(mixed.status_code, 200, mixed.text)
+        mixed_result = mixed.json()["results"][0]
+        self.assertEqual(mixed_result["analysis_status"], "incomplete")
+        self.assertIsNone(mixed_result["measurement_interval_seconds"])
+        self.assertEqual(mixed_result["measurement_intervals_seconds"], [900, 3600])
+        self.assertEqual(mixed_result["complete_window_count"], 1)
+        self.assertEqual(mixed_result["incomplete_window_count"], 1)
+        self.assertEqual(mixed_result["source_coverage_seconds"], 4500)
+        self.assertEqual(mixed_result["source_coverage_ratio"], 0.625)
+        self.assertEqual(mixed_result["cost_status"], "incomplete_coverage")
 
     async def test_export_without_compensation_policy_keeps_cost_null(self):
         reading = create_reading()
@@ -240,6 +403,12 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(aware.status_code, 422)
 
+        unsupported_mode = await self.client.post(
+            "/api/v1/analysis",
+            json={**self.request_body(), "analysis_mode": "ai"},
+        )
+        self.assertEqual(unsupported_mode.status_code, 422)
+
         reversed_range = await self.client.post(
             "/api/v1/analysis",
             json=self.request_body(
@@ -274,7 +443,10 @@ class TestPersistentAnalysisAPI(unittest.IsolatedAsyncioTestCase):
             "/api/v1/analysis",
             json=self.request_body(start="2027-01-01T00:00:00", end="2027-01-01T01:00:00"),
         )
-        self.assertEqual(no_data.status_code, 404)
+        self.assertEqual(no_data.status_code, 200, no_data.text)
+        self.assertEqual(no_data.json()["analysis_status"], "empty")
+        self.assertEqual(no_data.json()["results"][0]["analysis_status"], "empty")
+        self.assertEqual(no_data.json()["results"][0]["source_reading_count"], 0)
 
     async def test_paged_repository_change_returns_conflict_response(self):
         class ChangingRepository:

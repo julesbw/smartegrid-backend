@@ -1,9 +1,9 @@
 # SmartEGrid internal service interfaces
 
-Status: Phase 1 contract definition. These interfaces describe the current
-backend implementation and the adapter boundary for the Business Logic and AI
-Engine branches. They do not activate either analytical implementation and do
-not define a database schema.
+Status: current backend service contract after persistence and Business Logic
+integration. These interfaces preserve the Phase 1 raw telemetry boundary and
+describe the active analytical service. AI Engine integration and analytical
+result persistence remain out of scope.
 
 ## Responsibilities and data flow
 
@@ -14,12 +14,12 @@ The backend has four distinct data layers:
 2. **Validated telemetry**: the existing `TelemetryReading` Pydantic model in
    `app/schemas/telemetry.py`. It is the complete source record retained by
    the repository.
-3. **Frontend reading**: the existing `ProcessedReading` projection in
-   `app/schemas/processed_reading.py`. It contains only fields currently
-   exposed through REST and WebSocket responses.
-4. **Derived analysis**: optional results produced later by an analytical
-   adapter. These values must not be written into the validated telemetry
-   record and must remain nullable in frontend projections until produced.
+3. **Frontend reading**: the `ProcessedReading` projection in
+   `app/schemas/processed_reading.py`. It exposes the persisted measurement
+   interval additively through REST and WebSocket responses.
+4. **Derived analysis**: on-demand results produced from persisted telemetry
+   by `AnalysisService` and exposed through `POST /api/v1/analysis`. Derived
+   values are not written into the validated telemetry record.
 
 The current ingestion path is:
 
@@ -32,11 +32,10 @@ MQTT bytes
   -> telemetry.updated WebSocket event
 ```
 
-Historical and latest REST responses read the retained validated records and
-apply the same frontend projection. Analytical processing is intentionally a
-separate later path: it reads persisted data, groups by meter, applies an
-explicit aggregation policy, and invokes an adapter. It is not performed in
-the MQTT callback.
+Historical and latest REST responses read retained validated records and
+apply the same frontend projection. Analytical processing reads a bounded
+persisted snapshot, groups by meter, applies an explicit aggregation policy,
+and invokes the adapter. It is not performed in the MQTT callback.
 
 ## Repository contracts
 
@@ -52,9 +51,9 @@ The protocols are defined beside their implementations:
 - `get_all() -> list[Meter]`
 - `get_by_id(meter_id) -> Meter | None`
 
-The current `CsvMeterRepository` is an asynchronous, lazily loaded reference
-implementation. A future SQLAlchemy implementation must preserve the same
-return types and unknown-meter behavior.
+The runtime uses `SQLAlchemyMeterRepository` backed by the migrated meter
+metadata table. It preserves the protocol's return types and returns `None`
+for an unknown meter.
 
 ### Raw telemetry persistence and queries
 
@@ -71,9 +70,8 @@ return types and unknown-meter behavior.
 `save` is the authoritative duplicate-prevention operation. It must atomically
 insert the `(meter_id, timestamp)` key and return `False` when that key already
 exists. Callers must not implement a check-then-save sequence using `exists`.
-The in-memory implementation performs both the key check and insert under one
-lock. A future SQLAlchemy implementation should use a composite uniqueness
-constraint and an atomic insert or conflict-ignore operation.
+The active SQLAlchemy implementation uses the composite database uniqueness
+constraint and an atomic conflict-ignore insert.
 
 `exists` is available for diagnostics and read-side decisions only. It is not
 a consistency mechanism.
@@ -94,13 +92,17 @@ zero merely because it is unavailable.
 no second raw or validated telemetry model is introduced. The raw MQTT bytes
 remain untrusted until `TelemetryReading.model_validate_json` succeeds.
 
-The existing frontend contracts remain unchanged:
+The existing route paths and WebSocket event envelope remain unchanged. The
+frontend reading projection has an additive measurement field:
 
 - REST response models continue to use `ProcessedReading`.
 - WebSocket events continue to use the `telemetry.updated` envelope with
   version `1.0`.
-- `tariff_band`, cost, emissions, anomaly, and anomaly-type fields remain
-  `null` until a corresponding service has produced them.
+- `ProcessedReading.interval_seconds` is copied from the validated persisted
+  `TelemetryReading`; it is never inferred from timestamp spacing.
+- `tariff_band`, estimated cost, grid emissions, anomaly, and anomaly-type
+  fields in this telemetry projection remain null. Analysis is returned by
+  its separate typed endpoint.
 
 The projection deliberately does not expose every raw field. This is a
 presentation decision; it does not mean those fields are discarded from the
@@ -158,8 +160,8 @@ Aggregation rules:
   charge, temperature, or other contextual fields. An adapter must define
   field-specific behavior before exposing an aggregate.
 
-No analytical resampling is currently executed by the backend summary service
-or MQTT callback.
+The summary service reports observed aggregates. The analysis service applies
+the requested analytical resampling outside the MQTT callback.
 
 ## Analytical adapter boundaries
 
@@ -183,9 +185,10 @@ port represents the implemented energy, cost, carbon, and alert summaries per
 meter. Tariff and carbon results are optional because the current validated
 MQTT model does not carry tariff rates or emission factors.
 
-The adapter will be responsible for mapping validated readings and explicit
-future tariff/carbon context to the branch's DataFrame columns. The backend
-does not select a tariff policy or invent emission factors in this phase.
+The active adapter maps persisted readings and explicit tariff/carbon context
+to the Business Logic calculations. The runtime has no default tariff or
+carbon provider and does not invent rates, timezone, export compensation, or
+emission factors.
 
 ### AI Engine adapter
 
@@ -206,7 +209,9 @@ The adapter must therefore:
 - run the synchronous/pandas-heavy engine outside the MQTT callback, normally
   through an async worker or thread adapter.
 
-Neither feature branch is merged or imported by the running backend.
+The Business Logic adapter is imported by the analysis service. AI Engine
+integration remains unimplemented; no AI alerts or recommendations are
+returned by the current API.
 
 ## Timestamp policy
 
@@ -254,13 +259,15 @@ The following decisions remain intentionally outside Phase 1:
   exported energy;
 - occupancy aggregation semantics;
 - battery charge/discharge and state-of-charge aggregation semantics;
-- anomaly thresholds, severity vocabulary, alert lifecycle, and stable IDs;
+- AI anomaly thresholds, severity vocabulary, and AI alert lifecycle;
 - recommendation persistence and acknowledgement behavior; and
 - the authoritative timezone policy for historical data.
 
 ## Compatibility and scope limits
 
-This phase does not add REST or WebSocket endpoints, change response models,
-add SQLAlchemy, add migrations, add database dependencies, modify the
-frontend, or merge either analytical branch. The checked-in OpenAPI artifact
-must continue to equal the runtime FastAPI schema after implementation.
+The additive `POST /api/v1/analysis` contract and `interval_seconds` telemetry
+projection are documented in the checked-in OpenAPI artifact. Existing REST
+paths, required response fields, WebSocket event envelope, and raw telemetry
+semantics remain intact. Analytical results are not persisted. Report
+downloads, notification delivery, authentication, and AI recommendations are
+not exposed as endpoints.

@@ -19,6 +19,7 @@ class ProcessedReading(BaseModel):
 
     # Measurement time
     timestamp: datetime
+    interval_seconds: int = Field(gt=0)
 
     # Energy measurements
     power_w: float = Field(ge=0)

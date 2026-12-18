@@ -42,6 +42,7 @@ not currently emitted by the backend.
 "meter_id": "M001",
 "building_type": "Home",
 "timestamp": "2026-01-01T00:00:00",
+"interval_seconds": 900,
 "power_w": 314.47,
 "energy_kwh": 0.07862,
 "solar_generation_kwh": 0.0,
@@ -57,6 +58,12 @@ not currently emitted by the backend.
 
 The `data` array contains one or more valid `ProcessedReading` objects. The
 current MQTT ingestion path emits one object per event.
+
+`interval_seconds` is additive to the existing `ProcessedReading` shape and
+is copied from the persisted source record. It describes the measurement
+duration in seconds; clients must not infer it from timestamp spacing. The
+envelope keys and version remain unchanged, so consumers that do not use this
+field may ignore it.
 
 ## Multi-device Support
 

@@ -95,6 +95,13 @@ Readings are ordered by timestamp and meter_id.
 The count field represents the number of records
 returned in the current response.
 
+Each processed reading includes additive `interval_seconds` metadata copied
+from its persisted source record. It is the observation duration in seconds;
+the backend does not infer it from timestamp spacing. Separate offset pages do
+not share a database snapshot. See
+[`analysis-api.md`](../docs/analysis-api.md#limits-paging-and-consistency)
+for the page completeness and consistency limits.
+
 Response model: ReadingsResponse
 
 ## 6. Energy Summary
@@ -149,15 +156,19 @@ The request is a typed `AnalysisRequest`:
   "start": "2026-01-01T00:00:00",
   "end": "2026-01-02T00:00:00",
   "aggregation_interval_seconds": 3600,
-  "incomplete_window_policy": "include_partial"
+  "incomplete_window_policy": "include_partial",
+  "analysis_mode": "business_logic"
 }
 ~~~
 
-All fields are required. Meter selection must contain 1–10 distinct known
+Meter selection, time range, aggregation interval, and incomplete-window policy
+are required. `analysis_mode` is optional and defaults to `business_logic`, the
+only implemented mode. Meter selection must contain 1–10 distinct known
 meters. `start` is inclusive and `end` exclusive; both timestamps must be
-naive because the source timezone has not been established. The interval is a
-positive number of seconds. The incomplete-window policy is `exclude` or
-`include_partial`.
+naive because the source timezone has not been established. Up to microsecond
+timestamp precision is supported. Use adjacent boundaries directly without
+subtracting a unit of time. The interval is a positive number of seconds. The
+incomplete-window policy is `exclude` or `include_partial`.
 
 The request is read-only and selects persistent raw telemetry for the given
 meters and time range. It allows up to 10,000 matching readings across the
@@ -166,18 +177,32 @@ requests are rejected without truncation. See
 [analysis-api.md](../docs/analysis-api.md) for aggregation semantics, units,
 response fields, context provider rules, and error response bodies.
 
-Response model: `AnalysisResponse`, containing per-meter energy, optional
-cost/carbon results, counts, and Business Logic threshold alerts. Cost and
-carbon are null when provider context is missing or incomplete. Alerts are
-distinct from AI anomaly results.
+The read-only response model is `AnalysisResponse`, with explicit analysis
+mode and interval, analyzed range, stable analysis and per-meter identities,
+per-meter statuses, persisted measurement interval metadata, coverage/counts,
+energy units, nullable cost/carbon totals and context statuses, and
+Business Logic threshold alerts with stable IDs and meter associations. It
+never mutates raw telemetry. Cost and carbon are null when context is missing,
+incomplete, or the selected readings do not completely cover the requested
+range. Alerts are distinct from AI anomaly results. The endpoint response is
+complete and not paginated.
 
 Error responses:
 
-- 404: Unknown meter or no readings in range.
-- 409: The fallback paged repository detected concurrent change.
+- 404: Unknown meter. A known meter with no readings returns HTTP 200 with
+  `analysis_status: "empty"`.
+- 409: A fallback paged repository detected a concurrent count change; the
+  fallback cannot detect every same-count change.
 - 413: Request-wide reading limit exceeded. The detail contains `code`,
-  `message`, `max_readings`, and `requested_readings`.
+  `message`, `max_readings`, and `requested_readings`. The limit is 10,000
+  across all selected meters; oversized requests are rejected in full.
 - 422: Validation or analytical aggregation error.
+
+SQLite and PostgreSQL use one bounded database snapshot for analysis reads
+(explicit SQLite read transaction and PostgreSQL `REPEATABLE READ`). Fallback
+repositories use bounded pages and count checks; see the detailed consistency
+limits and complete JSON response examples in
+[`analysis-api.md`](../docs/analysis-api.md).
 
 ## Error Responses
 

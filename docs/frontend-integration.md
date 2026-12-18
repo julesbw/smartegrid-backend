@@ -120,9 +120,16 @@ database, but MQTT subscription and live event coordination are process-local.
   are naive values such as 2026-01-01T00:00:00; they do not carry timezone
   information.
 - Historical ranges use an inclusive start and exclusive end.
+- Query timestamps preserve up to microsecond precision. For adjacent rolling
+  windows, pass the previous exclusive end directly as the next start; do not
+  subtract a millisecond. Avoid JavaScript `Date.parse` for ordering these
+  timestamps because it only preserves milliseconds.
 - GET /api/v1/readings is ordered by timestamp, then meter_id.
 - Pagination uses limit and offset. The response count is the number of
   records in that response page, not a total count for all matching rows.
+- Separate historical pages do not share a snapshot. Concurrent inserts or
+  backfills can shift offsets; offset pagination is best-effort, not a
+  consistent export.
 - No REST endpoint mutates backend state.
 
 ### Response schemas
@@ -138,8 +145,7 @@ interface Meter {
 }
 ~~~
 
-name is currently null because the CSV-backed repository only populates
-meter_id, building_id, and building_type.
+name may be null when meter metadata does not include a display name.
 
 #### ProcessedReading
 
@@ -148,6 +154,7 @@ interface ProcessedReading {
   meter_id: string;
   building_type: string;
   timestamp: string;
+  interval_seconds: number;
   power_w: number;
   energy_kwh: number;
   solar_generation_kwh: number;
@@ -159,14 +166,17 @@ interface ProcessedReading {
 }
 ~~~
 
-The HTTP and WebSocket processed-reading schema does not expose the original
-MQTT published_at, voltage, current, occupancy, battery, or grid import/export
-fields.
+`interval_seconds` is copied from the persisted source record and describes
+that reading's measurement duration. The backend never infers it from
+timestamp spacing. The HTTP and WebSocket processed-reading schema does not
+expose the original MQTT `published_at`, voltage, current, occupancy, battery,
+or grid import/export fields.
 
 Units:
 
 | Field | Unit or meaning |
 | --- | --- |
+| interval_seconds | Source observation duration in seconds. |
 | power_w | Instantaneous/observed meter power in watts (W). |
 | energy_kwh | Energy represented by the observation in kilowatt-hours (kWh). |
 | solar_generation_kwh | Solar generation represented by the observation in kWh. |
@@ -356,6 +366,7 @@ Representative response:
       "meter_id": "M001",
       "building_type": "Home",
       "timestamp": "2026-01-01T00:15:00",
+      "interval_seconds": 900,
       "power_w": 314.47,
       "energy_kwh": 0.07862,
       "solar_generation_kwh": 0.0,
@@ -369,6 +380,7 @@ Representative response:
       "meter_id": "M006",
       "building_type": "Office",
       "timestamp": "2026-01-01T00:15:00",
+      "interval_seconds": 900,
       "power_w": 800.0,
       "energy_kwh": 0.2,
       "solar_generation_kwh": 0.0,
@@ -415,6 +427,7 @@ Representative response:
       "meter_id": "M001",
       "building_type": "Home",
       "timestamp": "2026-01-01T00:00:00",
+      "interval_seconds": 900,
       "power_w": 314.47,
       "energy_kwh": 0.07862,
       "solar_generation_kwh": 0.0,
@@ -428,6 +441,7 @@ Representative response:
       "meter_id": "M001",
       "building_type": "Home",
       "timestamp": "2026-01-01T00:15:00",
+      "interval_seconds": 900,
       "power_w": 400.0,
       "energy_kwh": 0.1,
       "solar_generation_kwh": 0.0,
@@ -441,12 +455,16 @@ Representative response:
 }
 ~~~
 
-There is no total-result field. To fetch all matching pages, request pages
-until data.length < limit; use offset += limit for the next request.
+There is no total-result field or `complete` flag. For a stable dataset,
+request pages while `count === limit`, using `offset += limit`; if the total
+is an exact multiple of `limit`, request one more empty page. Separate pages
+do not share a snapshot. Concurrent inserts or backfills can shift offsets,
+so this is best-effort pagination, not a consistent export. Deduplicate by
+`(meter_id, timestamp)`.
 
 Do not append Z to the current simulated timestamps. A timezone-aware query is
-parsed by FastAPI but rejected by the service with 400, because the current
-repository uses naive measurement timestamps.
+rejected because the source timezone has not been verified. Range boundaries
+retain microseconds and follow `[start, end)` exactly.
 
 ### GET /api/v1/summary
 
@@ -546,6 +564,7 @@ Example:
       "meter_id": "M001",
       "building_type": "Home",
       "timestamp": "2026-01-01T00:15:00",
+      "interval_seconds": 900,
       "power_w": 314.47,
       "energy_kwh": 0.07862,
       "solar_generation_kwh": 0.0,
@@ -635,6 +654,7 @@ export interface ProcessedReading {
   meter_id: string;
   building_type: string;
   timestamp: string;
+  interval_seconds: number;
   power_w: number;
   energy_kwh: number;
   solar_generation_kwh: number;
@@ -832,15 +852,16 @@ function isNewer(
   incoming: ProcessedReading,
   current: ProcessedReading,
 ): boolean {
-  const incomingTime = Date.parse(incoming.timestamp);
-  const currentTime = Date.parse(current.timestamp);
+  // Backend timestamps are naive ISO values with up to six fractional digits.
+  // Canonicalize the fraction before lexical comparison to retain microseconds.
+  const normalize = (value: string): string => {
+    const [date, time] = value.split("T");
+    const match = /^(\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?$/.exec(time ?? "");
+    if (!match) return value;
+    return `${date}T${match[1]}.${(match[2] ?? "").padEnd(6, "0")}`;
+  };
 
-  if (!Number.isNaN(incomingTime) && !Number.isNaN(currentTime)) {
-    return incomingTime > currentTime;
-  }
-
-  // The backend emits the same ISO timestamp shape for current data.
-  return incoming.timestamp > current.timestamp;
+  return normalize(incoming.timestamp) > normalize(current.timestamp);
 }
 
 export function mergeLatestReadings(
@@ -1197,20 +1218,13 @@ completion using the persisted readings endpoint or database count.
 
 Frontend integration risks to keep visible:
 
-1. The existing REST contract lists possible 401, 403, and 503 statuses, but
-   authentication and explicit service-unavailable handling are not
-   implemented in the current routes. The frontend should primarily handle
-   400, 404, and 422 according to the current code.
-2. The generic OpenAPI schemas do not describe the custom 400 and 404
-   HTTPException bodies as named response components. Use the runtime error
-   table above for those responses.
-3. The general contracts refer to UTC as a target timezone, while the current
-   implementation rejects timezone-aware filters and emits naive simulated
-   timestamps. Treat the current timestamp strings as dataset-local/unknown
-   timezone until that contract is resolved.
-4. OpenAPI describes HTTP only; it cannot be used to generate the WebSocket
-   event client without also applying the WebSocket rules in this guide.
+1. Authentication and authorization are not implemented. Do not expect 401 or
+   403 from these routes.
+2. The current source timezone is unknown. Preserve naive source timestamps
+   and do not display them as UTC without verified context.
+3. OpenAPI describes HTTP only; it does not describe the WebSocket event
+   envelope.
 
-No frontend repository was changed, no backend behavior was changed, and no
-new dependency was introduced for this handoff.
+See the concise [frontend analytics integration guide](frontend-analytics-integration.md)
+for the supported analytical endpoints, response states, and limitations.
 

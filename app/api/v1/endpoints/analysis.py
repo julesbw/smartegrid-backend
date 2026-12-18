@@ -12,7 +12,6 @@ from app.services.analysis_service import (
     AnalysisService,
     AnalysisSnapshotChangedError,
     AnalysisTooLargeError,
-    NoAnalysisReadingsError,
     UnknownAnalysisMeterError,
 )
 
@@ -24,10 +23,22 @@ router = APIRouter(tags=["Analysis"])
     "/analysis",
     response_model=AnalysisResponse,
     summary="Analyze a bounded selection of persistent telemetry",
+    description=(
+        "Read-only, on-demand Business Logic analysis for 1–10 distinct known "
+        "meters over a required naive `[start, end)` range. Timestamps support "
+        "microsecond precision; no timezone is inferred. The request-wide "
+        "limit is 10,000 readings and oversized requests are rejected with "
+        "413. SQLite reads one transaction snapshot and PostgreSQL uses "
+        "REPEATABLE READ; custom fallback repositories use bounded pages and "
+        "count checks. The unpaginated response reports analysis mode and "
+        "interval, statuses, persisted measurement intervals, coverage, units, "
+        "nullable complete cost/carbon totals, and Business Logic threshold "
+        "alerts. It does not modify telemetry or return AI anomalies."
+    ),
     responses={
         404: {
             "model": AnalysisErrorResponse,
-            "description": "Unknown meter or no readings in the selected range",
+            "description": "Unknown meter",
         },
         409: {
             "model": AnalysisErrorResponse,
@@ -56,13 +67,9 @@ async def analyze_readings(
                 interval_seconds=request.aggregation_interval_seconds,
                 incomplete_window_policy=request.incomplete_window_policy,
             ),
+            analysis_mode=request.analysis_mode,
         )
     except UnknownAnalysisMeterError as error:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(error),
-        ) from error
-    except NoAnalysisReadingsError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),

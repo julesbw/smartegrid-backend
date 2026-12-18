@@ -73,6 +73,7 @@ class TelemetryService:
             meter_id=reading.meter_id,
             building_type=building_type,
             timestamp=reading.timestamp,
+            interval_seconds=reading.interval_seconds,
             power_w=reading.power_w,
             energy_kwh=reading.energy_kwh,
             solar_generation_kwh=(

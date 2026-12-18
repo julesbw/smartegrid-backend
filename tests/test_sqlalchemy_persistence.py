@@ -296,6 +296,7 @@ class TestSQLAlchemyPersistence(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue.qsize(), 1)
         event = TelemetryUpdatedEvent.model_validate_json(queue.get_nowait())
         self.assertEqual(event.data[0].meter_id, "M001")
+        self.assertEqual(event.data[0].interval_seconds, reading.interval_seconds)
         self.assertTrue(queue.empty())
 
         class FailingRepository:

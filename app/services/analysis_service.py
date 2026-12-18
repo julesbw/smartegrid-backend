@@ -21,7 +21,7 @@ from app.analytics.business.validation import (
     validate_request_range,
 )
 from app.contracts.analytics import AnalyticsRequest, BusinessLogicResult
-from app.contracts.intervals import AggregationSpec
+from app.contracts.intervals import AggregationSpec, IncompleteWindowPolicy
 from app.repositories.meter_repository import MeterRepository
 from app.repositories.query_errors import (
     QueryLimitExceededError,
@@ -55,7 +55,42 @@ class AnalysisSnapshotChangedError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class MeterAnalysisMetadata:
+    analysis_status: Literal[
+        "complete", "incomplete", "insufficient_history", "empty"
+    ]
+    source_reading_count: int
+    analyzed_reading_count: int
+    measurement_interval_seconds: int | None
+    measurement_intervals_seconds: tuple[int, ...]
+    source_coverage_seconds: int
+    source_coverage_ratio: float
+    analyzed_coverage_seconds: int
+    window_count: int
+    complete_window_count: int
+    incomplete_window_count: int
+    cost_status: Literal[
+        "available",
+        "unavailable_context",
+        "insufficient_context",
+        "incomplete_coverage",
+        "insufficient_history",
+        "empty",
+    ]
+    carbon_status: Literal[
+        "available",
+        "unavailable_context",
+        "insufficient_context",
+        "incomplete_coverage",
+        "insufficient_history",
+        "empty",
+    ]
+
+
+@dataclass(frozen=True)
 class AnalysisOutcome:
+    analysis_mode: Literal["business_logic"]
+    analysis_status: Literal["complete", "partial", "empty"]
     meter_ids: tuple[str, ...]
     start: datetime
     end: datetime
@@ -64,6 +99,7 @@ class AnalysisOutcome:
     analyzed_reading_count: int
     source_readings_by_meter: dict[str, int]
     analyzed_readings_by_meter: dict[str, int]
+    metadata_by_meter: dict[str, MeterAnalysisMetadata]
     results: tuple[BusinessLogicResult, ...]
 
 
@@ -207,11 +243,14 @@ class AnalysisService:
         start: datetime,
         end: datetime,
         aggregation: AggregationSpec,
+        analysis_mode: Literal["business_logic"] = "business_logic",
     ) -> AnalysisOutcome:
+        if analysis_mode != "business_logic":
+            raise AnalysisRequestError(
+                f"Unsupported analysis mode: {analysis_mode}"
+            )
         identifiers = tuple(meter_ids)
         readings = await self.get_readings(identifiers, start, end)
-        if not readings:
-            raise NoAnalysisReadingsError("No readings match this analysis scope")
 
         request = AnalyticsRequest(
             readings=readings,
@@ -220,17 +259,129 @@ class AnalysisService:
             end=end,
             aggregation=aggregation,
         )
-        windows = await asyncio.to_thread(self.adapter.aggregate, request)
+        coverage_request = AnalyticsRequest(
+            readings=readings,
+            meter_ids=identifiers,
+            start=start,
+            end=end,
+            aggregation=AggregationSpec(
+                interval_seconds=aggregation.interval_seconds,
+                incomplete_window_policy=IncompleteWindowPolicy.INCLUDE_PARTIAL,
+            ),
+        )
+        coverage_windows = await asyncio.to_thread(
+            self.adapter.aggregate, coverage_request
+        )
+        windows = (
+            coverage_windows
+            if aggregation.incomplete_window_policy
+            == IncompleteWindowPolicy.INCLUDE_PARTIAL
+            else tuple(window for window in coverage_windows if window.complete)
+        )
         results = await self.adapter.analyze(request)
 
         source_counts = {meter_id: 0 for meter_id in identifiers}
         analyzed_counts = {meter_id: 0 for meter_id in identifiers}
+        readings_by_meter = {meter_id: [] for meter_id in identifiers}
+        coverage_windows_by_meter = {meter_id: [] for meter_id in identifiers}
+        windows_by_meter = {meter_id: [] for meter_id in identifiers}
         for reading in readings:
             source_counts[reading.meter_id] += 1
+            readings_by_meter[reading.meter_id].append(reading)
+        for window in coverage_windows:
+            coverage_windows_by_meter[window.meter_id].append(window)
         for window in windows:
             analyzed_counts[window.meter_id] += window.source_reading_count
+            windows_by_meter[window.meter_id].append(window)
+
+        range_seconds = (end - start).total_seconds()
+        metadata_by_meter: dict[str, MeterAnalysisMetadata] = {}
+        for meter_id in identifiers:
+            source_for_meter = readings_by_meter[meter_id]
+            coverage_for_meter = coverage_windows_by_meter[meter_id]
+            complete_window_count = sum(
+                window.complete for window in coverage_for_meter
+            )
+            incomplete_window_count = len(coverage_for_meter) - complete_window_count
+            source_coverage_seconds = sum(
+                reading.interval_seconds for reading in source_for_meter
+            )
+            source_coverage_ratio = (
+                min(1.0, source_coverage_seconds / range_seconds)
+                if range_seconds > 0
+                else 0.0
+            )
+            if source_counts[meter_id] == 0:
+                analysis_status = "empty"
+            elif complete_window_count == 0:
+                analysis_status = "insufficient_history"
+            elif (
+                incomplete_window_count > 0
+                or analyzed_counts[meter_id] != source_counts[meter_id]
+                or source_coverage_ratio < 1.0
+            ):
+                analysis_status = "incomplete"
+            else:
+                analysis_status = "complete"
+
+            meter_result = next(
+                item for item in results if item.meter_id == meter_id
+            )
+
+            def context_status(provider, available_result):
+                if source_counts[meter_id] == 0:
+                    return "empty"
+                if complete_window_count == 0:
+                    return "insufficient_history"
+                if analysis_status != "complete":
+                    return "incomplete_coverage"
+                if provider is None:
+                    return "unavailable_context"
+                if available_result is None:
+                    return "insufficient_context"
+                return "available"
+
+            intervals = tuple(
+                sorted({reading.interval_seconds for reading in source_for_meter})
+            )
+            metadata_by_meter[meter_id] = MeterAnalysisMetadata(
+                analysis_status=analysis_status,
+                source_reading_count=source_counts[meter_id],
+                analyzed_reading_count=analyzed_counts[meter_id],
+                measurement_interval_seconds=(
+                    intervals[0] if len(intervals) == 1 else None
+                ),
+                measurement_intervals_seconds=intervals,
+                source_coverage_seconds=source_coverage_seconds,
+                source_coverage_ratio=source_coverage_ratio,
+                analyzed_coverage_seconds=sum(
+                    window.coverage_seconds for window in windows_by_meter[meter_id]
+                ),
+                window_count=len(windows_by_meter[meter_id]),
+                complete_window_count=complete_window_count,
+                incomplete_window_count=incomplete_window_count,
+                cost_status=context_status(
+                    self.adapter.tariff_provider, meter_result.cost
+                ),
+                carbon_status=context_status(
+                    self.adapter.carbon_provider, meter_result.carbon
+                ),
+            )
+
+        analysis_statuses = [
+            metadata.analysis_status for metadata in metadata_by_meter.values()
+        ]
+        analysis_status = (
+            "empty"
+            if all(item == "empty" for item in analysis_statuses)
+            else "complete"
+            if all(item == "complete" for item in analysis_statuses)
+            else "partial"
+        )
 
         return AnalysisOutcome(
+            analysis_mode=analysis_mode,
+            analysis_status=analysis_status,
             meter_ids=identifiers,
             start=start,
             end=end,
@@ -239,6 +390,7 @@ class AnalysisService:
             analyzed_reading_count=sum(analyzed_counts.values()),
             source_readings_by_meter=source_counts,
             analyzed_readings_by_meter=analyzed_counts,
+            metadata_by_meter=metadata_by_meter,
             results=results,
         )
 
