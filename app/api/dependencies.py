@@ -1,55 +1,33 @@
 
-from functools import lru_cache
+from fastapi import Depends, Request
 
-from fastapi import Depends
-
-from app.core.config import BUILDING_METADATA_PATH
-
-from app.repositories.meter_repository import (
-    MeterRepository,
-    CsvMeterRepository,
-)
+from app.repositories.meter_repository import MeterRepository
 
 from app.services.meter_service import MeterService
 
 from app.repositories.telemetry_repository import (
     TelemetryRepository,
-    InMemoryTelemetryRepository
 )
 
 from app.services.telemetry_service import TelemetryService
 
 from app.services.summary_service import EnergySummaryService
 
-@lru_cache(maxsize=1)
-def get_meter_repository() -> MeterRepository:
-
-    return CsvMeterRepository(
-        BUILDING_METADATA_PATH
-    )
+def get_meter_repository(request: Request) -> MeterRepository:
+    return request.app.state.meter_repository
 
 
 def get_meter_service(
-    repository: MeterRepository = Depends(
-        get_meter_repository
-    )
+    repository: MeterRepository = Depends(get_meter_repository),
 ) -> MeterService:
-
     return MeterService(repository)
 
-@lru_cache(maxsize=1)
-def get_telemetry_repository() -> TelemetryRepository:
-
-    return InMemoryTelemetryRepository()
-
+def get_telemetry_repository(request: Request) -> TelemetryRepository:
+    return request.app.state.telemetry_repository
 
 def get_telemetry_service(
-    telemetry_repository: TelemetryRepository = Depends(
-        get_telemetry_repository
-    ),
-    meter_repository: MeterRepository = Depends(
-        get_meter_repository
-    )
+    telemetry_repository: TelemetryRepository = Depends(get_telemetry_repository),
+    meter_repository: MeterRepository = Depends(get_meter_repository),
 ) -> TelemetryService:
 
     return TelemetryService(
@@ -59,12 +37,8 @@ def get_telemetry_service(
 
 
 def get_summary_service(
-    telemetry_repository: TelemetryRepository = Depends(
-        get_telemetry_repository
-    ),
-    meter_repository: MeterRepository = Depends(
-        get_meter_repository
-    )
+    telemetry_repository: TelemetryRepository = Depends(get_telemetry_repository),
+    meter_repository: MeterRepository = Depends(get_meter_repository),
 ) -> EnergySummaryService:
 
     return EnergySummaryService(

@@ -8,18 +8,22 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.router import router as api_router
 
-from app.api.dependencies import (
-    get_meter_repository,
-    get_telemetry_repository
-)
-
 from app.core.config import (
     APP_NAME,
     APP_VERSION,
     API_PREFIX,
     CORS_ORIGINS,
     MQTT_HOST,
-    MQTT_PORT
+    MQTT_PORT,
+    DATABASE_URL,
+    BUILDING_METADATA_PATH,
+)
+
+from app.db.engine import create_database, require_migrated_schema
+from app.db.metadata import initialize_meter_metadata
+from app.repositories.sqlalchemy_meter_repository import SQLAlchemyMeterRepository
+from app.repositories.sqlalchemy_telemetry_repository import (
+    SQLAlchemyTelemetryRepository,
 )
 
 from app.mqtt.consumer import MQTTConsumer
@@ -46,14 +50,25 @@ async def lifespan(app: FastAPI):
     app.state.connection_manager = connection_manager
 
     consumer = None
+    database = None
 
     try:
 
-        meter_repository = get_meter_repository()
+        database = create_database(DATABASE_URL)
+        app.state.database = database
 
-        telemetry_repository = get_telemetry_repository()
+        await require_migrated_schema(database)
+        await initialize_meter_metadata(
+            database.sessions,
+            BUILDING_METADATA_PATH,
+        )
 
-        # Preload meter metadata before accepting requests.
+        meter_repository = SQLAlchemyMeterRepository(database.sessions)
+        telemetry_repository = SQLAlchemyTelemetryRepository(database.sessions)
+        app.state.meter_repository = meter_repository
+        app.state.telemetry_repository = telemetry_repository
+
+        # Fail startup if metadata could not be loaded from the persistent store.
         await meter_repository.get_all()
 
         telemetry_service = TelemetryService(
@@ -85,6 +100,8 @@ async def lifespan(app: FastAPI):
         finally:
 
             connection_manager.close_all()
+            if database is not None:
+                await database.dispose()
 
 
 app = FastAPI(

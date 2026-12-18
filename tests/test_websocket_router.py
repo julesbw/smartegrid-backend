@@ -2,7 +2,7 @@ import asyncio
 import unittest
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import WebSocketDisconnect
 
@@ -133,13 +133,31 @@ class TestWebSocketRouter(unittest.IsolatedAsyncioTestCase):
             InMemoryTelemetryRepository()
         )
 
+        class FakeDatabase:
+            sessions = object()
+
+            async def dispose(self):
+                return None
+
         with patch.object(
             main_module,
-            "get_meter_repository",
+            "create_database",
+            return_value=FakeDatabase()
+        ), patch.object(
+            main_module,
+            "require_migrated_schema",
+            new_callable=AsyncMock
+        ), patch.object(
+            main_module,
+            "initialize_meter_metadata",
+            new_callable=AsyncMock
+        ), patch.object(
+            main_module,
+            "SQLAlchemyMeterRepository",
             return_value=FakeMeterRepository()
         ), patch.object(
             main_module,
-            "get_telemetry_repository",
+            "SQLAlchemyTelemetryRepository",
             return_value=telemetry_repository
         ), patch.object(
             main_module,

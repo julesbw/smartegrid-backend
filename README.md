@@ -209,6 +209,9 @@ Open a terminal and activate the virtual environment.
 
 ```bash
 source .venv/bin/activate
+cp -n .env.example .env
+set -a; source .env; set +a
+alembic upgrade head
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
@@ -220,9 +223,27 @@ INFO | MQTT consumer started
 
 Keep this terminal running.
 
-The backend owns the MQTT consumer, REST API, and WebSocket endpoint. Use one
-worker because the current telemetry repository and connection manager are
-in-memory.
+The backend owns the MQTT consumer, REST API, and WebSocket endpoint. SQLite
+is the default local database. The API requires migrations to be applied
+before startup and persists telemetry before publishing its WebSocket event.
+Use one worker because the MQTT consumer and WebSocket manager are process
+local.
+
+To run PostgreSQL locally, start the optional service:
+
+```bash
+docker compose --profile postgres up -d postgres
+```
+
+Set `DATABASE_URL` in `.env` to
+`postgresql+asyncpg://smartegrid:smartegrid-dev-only@localhost:5432/smartegrid`,
+then run `alembic upgrade head` before starting the API. The Compose credentials
+are development defaults and should be changed outside local development.
+
+Meter metadata is inserted from `data/building_metadata.csv` at API startup.
+Exact matches are skipped on subsequent starts, while conflicting metadata
+stops startup for review. The historical telemetry CSV is not imported into
+the runtime database; the simulator continues publishing it through MQTT.
 
 ### Step 3: Connect a WebSocket client
 
@@ -544,10 +565,10 @@ at the root of the repository and that
 - [x] FastAPI REST endpoints
 - [x] Real-time WebSocket communication
 - [x] Automated unit and integration-oriented tests
-- [ ] PostgreSQL integration
-- [ ] SQLAlchemy models
-- [ ] Alembic database migrations
-- [ ] Persistent telemetry storage
+- [x] PostgreSQL integration configuration
+- [x] SQLAlchemy models
+- [x] Alembic database migrations
+- [x] Persistent telemetry storage
 - [ ] Interactive virtual meters
 - [ ] AI integration
 
@@ -566,9 +587,10 @@ The MQTT simulation, telemetry validation pipeline,
 REST API, and initial real-time WebSocket integration
 are operational.
 
-Telemetry is currently stored in memory and is lost when
-the single backend worker stops. WebSocket events are not
-replayed after disconnection. Authentication, authorization,
+Telemetry is persisted in the configured SQLite or PostgreSQL database.
+WebSocket events are process-local and are not replayed after disconnection;
+MQTT delivery and database commits do not provide exactly-once processing.
+Authentication, authorization,
 tariff calculations, cost, emissions, anomaly detection,
 and multi-worker coordination are not implemented yet.
 

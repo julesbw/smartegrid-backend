@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 
+BASE_DIR = Path(__file__).resolve().parents[2]
+
 APP_NAME = "SmartEGrid Backend"
 
 APP_VERSION = "0.1.0"
@@ -22,8 +24,6 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 
-BASE_DIR = Path(__file__).resolve().parents[2]
-
 DATA_DIR = BASE_DIR / "data"
 
 BUILDING_METADATA_PATH = (
@@ -37,4 +37,9 @@ MQTT_HOST = os.getenv(
 
 MQTT_PORT = int(
     os.getenv("MQTT_PORT", "1883")
+)
+
+DATABASE_URL = os.getenv(
+    "DATABASE_URL",
+    "sqlite+aiosqlite:///./data/smartegrid_runtime.db"
 )
