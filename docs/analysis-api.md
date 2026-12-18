@@ -122,11 +122,13 @@ requested range completely. Carbon fields use kg or tonnes CO2e and factors in
 kg CO2e/kWh; the entire carbon result is null without complete explicit factor
 coverage. Partial known values are never presented as complete totals.
 
-The default providers are absent. The available reference tariff dataset does
-not establish a timezone or export compensation policy, and the carbon dataset
-does not establish verified meter-to-region coverage. No fallback rate,
-timezone, export rate, or carbon factor is inferred. Provider interfaces allow
-an operator with verified context to supply explicit values.
+The default providers are absent. No local `smartegrid-data` checkout or
+`tariff_schedule.csv` / `carbon_emission_factors.csv` reference files were
+available in this workspace for verification. A tariff timezone, export
+compensation policy, and meter-to-region carbon coverage therefore remain
+unverified. No fallback rate, timezone, export rate, or carbon factor is
+inferred. Provider interfaces allow an operator with verified context to
+supply explicit values.
 
 An empty range is HTTP 200 with root and per-meter status `empty`, zero counts,
 null measurement interval, empty interval list, zero energy totals, null cost
