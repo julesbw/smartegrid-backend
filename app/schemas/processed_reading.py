@@ -1,4 +1,6 @@
 
+"""Frontend-facing projection of a validated telemetry record."""
+
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field

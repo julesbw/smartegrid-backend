@@ -15,7 +15,9 @@ http://localhost:8000
 - JSON responses.
 - snake_case field names.
 - ISO 8601 timestamps.
-- UTC is the target timezone.
+- UTC is the target timezone, but current historical measurement timestamps
+  and query filters remain naive until the source timezone is confirmed.
+- The backend does not silently assign a timezone to historical measurements.
 - Missing analytical results are represented as null.
 - Time ranges use an inclusive start and exclusive end.
 

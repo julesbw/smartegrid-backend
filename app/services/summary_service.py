@@ -89,14 +89,16 @@ class EnergySummaryService:
             for reading in readings
         )
 
-        # Average power weighted by duration.
+        # Average power weighted by each source measurement duration. The
+        # result is a time-weighted average, not an analytical resampling.
         average_power = (
             total_energy * 3_600_000 / total_duration
             if total_duration > 0
             else None
         )
 
-        # Highest observed individual meter power.
+        # Highest observed reading in the selected data, not a claimed
+        # instantaneous physical peak.
         peak_power = max(
             (
                 reading.power_w

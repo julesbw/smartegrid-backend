@@ -124,8 +124,12 @@ class MQTTConsumer:
 
         try:
 
+            # Keep the MQTT payload opaque until validation succeeds. The
+            # validated TelemetryReading is the record passed downstream.
+            raw_payload = message.payload
+
             reading = TelemetryReading.model_validate_json(
-                message.payload
+                raw_payload
             )
 
             topic_parts = message.topic.split("/")

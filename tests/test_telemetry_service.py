@@ -51,6 +51,40 @@ class TestTelemetryService(
             1
         )
 
+    async def test_ingest_preserves_complete_validated_record(self):
+
+        reading = create_reading(
+            timestamp="2026-01-01T01:00:00"
+        )
+
+        reading.interval_seconds = 3600
+        reading.occupancy = 4
+        reading.temperature_c = 12.5
+        reading.battery_charge_kwh = 0.4
+        reading.battery_discharge_kwh = 0.2
+        reading.battery_soc_kwh = 3.7
+        reading.grid_import_kwh = 0.6
+        reading.grid_export_kwh = 0.1
+
+        processed = await self.service.ingest(reading)
+        stored = await self.telemetry_repository.get_latest("M001")
+
+        self.assertEqual(stored, reading)
+        self.assertEqual(stored.interval_seconds, 3600)
+        self.assertEqual(stored.occupancy, 4)
+        self.assertEqual(stored.temperature_c, 12.5)
+        self.assertEqual(stored.battery_charge_kwh, 0.4)
+        self.assertEqual(stored.battery_discharge_kwh, 0.2)
+        self.assertEqual(stored.battery_soc_kwh, 3.7)
+        self.assertEqual(stored.grid_import_kwh, 0.6)
+        self.assertEqual(stored.grid_export_kwh, 0.1)
+        self.assertEqual(stored.published_at, reading.published_at)
+
+        self.assertNotIn("occupancy", processed.model_dump())
+        self.assertIsNone(processed.estimated_cost_eur)
+        self.assertIsNone(processed.grid_emissions_kg_co2e)
+        self.assertIsNone(processed.anomaly)
+
     async def test_duplicate(self):
 
         reading = create_reading()

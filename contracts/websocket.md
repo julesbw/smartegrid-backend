@@ -18,6 +18,10 @@ All server events use the following envelope:
 }
 ```
 
+Telemetry timestamps currently preserve the source's naive measurement
+representation. The backend does not silently assign UTC to historical
+measurements; an explicit timezone policy is still pending.
+
 ## Event Types
 
 | Event             | Status      | Description                  |

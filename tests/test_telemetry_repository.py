@@ -77,6 +77,33 @@ class TestTelemetryRepository(
             1
         )
 
+    async def test_exists_is_advisory_and_matches_composite_key(self):
+
+        reading = create_reading()
+
+        self.assertFalse(
+            await self.repository.exists(
+                reading.meter_id,
+                reading.timestamp
+            )
+        )
+
+        await self.repository.save(reading)
+
+        self.assertTrue(
+            await self.repository.exists(
+                reading.meter_id,
+                reading.timestamp
+            )
+        )
+
+        self.assertFalse(
+            await self.repository.exists(
+                reading.meter_id,
+                datetime(2026, 1, 1, 0, 15)
+            )
+        )
+
     async def test_latest(self):
 
         first = create_reading(

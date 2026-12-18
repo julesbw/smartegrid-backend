@@ -18,6 +18,7 @@ from app.schemas.responses import (
 
 
 class TelemetryService:
+    """Validate meter ownership, persist raw telemetry, and project readings."""
 
     def __init__(
         self,
@@ -32,6 +33,7 @@ class TelemetryService:
         self,
         reading: TelemetryReading
     ) -> ProcessedReading | None:
+        """Persist a validated raw record using atomic repository semantics."""
 
         meter = await self.meter_repository.get_by_id(
             reading.meter_id
@@ -65,6 +67,7 @@ class TelemetryService:
         reading: TelemetryReading,
         building_type: str
     ) -> ProcessedReading:
+        """Build the frontend projection without fabricating analytics."""
 
         return ProcessedReading(
             meter_id=reading.meter_id,

@@ -8,11 +8,24 @@ from app.schemas.telemetry import TelemetryReading
 
 
 class TelemetryRepository(Protocol):
+    """Async contract for idempotent raw telemetry persistence and queries."""
 
     async def save(
         self,
         reading: TelemetryReading
     ) -> bool:
+        ...
+
+    async def exists(
+        self,
+        meter_id: str,
+        timestamp: datetime
+    ) -> bool:
+        """Return whether the meter/timestamp key is already stored.
+
+        ``save`` remains the authoritative atomic duplicate prevention
+        operation. Callers must not use this method as a check-then-save flow.
+        """
         ...
 
     async def get_latest(
@@ -98,6 +111,16 @@ class InMemoryTelemetryRepository:
                 self._latest[reading.meter_id] = reading
 
             return True
+
+    async def exists(
+        self,
+        meter_id: str,
+        timestamp: datetime
+    ) -> bool:
+
+        async with self._lock:
+
+            return (meter_id, timestamp) in self._readings
 
     async def get_latest(
         self,
@@ -214,9 +237,18 @@ class InMemoryTelemetryRepository:
 
         async with self._lock:
 
-            return self._filter_readings(
+            readings = self._filter_readings(
                 meter_id=meter_id,
                 start=start,
                 end=end
             )
+
+            readings.sort(
+                key=lambda reading: (
+                    reading.timestamp,
+                    reading.meter_id
+                )
+            )
+
+            return readings
 

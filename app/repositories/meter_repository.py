@@ -10,6 +10,7 @@ from app.schemas.meter import Meter
 
 
 class MeterRepository(Protocol):
+    """Async contract for read-only meter metadata access."""
 
     async def get_all(self) -> list[Meter]:
         ...

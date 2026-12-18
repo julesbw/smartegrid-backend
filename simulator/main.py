@@ -2,19 +2,30 @@
 import os
 import time
 
+from app.contracts.intervals import (
+    DEFAULT_SIMULATOR_PUBLISH_INTERVAL_SECONDS
+)
+
 from simulator.data_loader import DataLoader
 from simulator.meter import VirtualMeter
 from simulator.publisher import MQTTPublisher
 
 
-PUBLISH_INTERVAL = float(
-    os.getenv("PUBLISH_INTERVAL", "5")
+SIMULATOR_PUBLISH_INTERVAL_SECONDS = float(
+    os.getenv(
+        "PUBLISH_INTERVAL",
+        str(DEFAULT_SIMULATOR_PUBLISH_INTERVAL_SECONDS)
+    )
 )
+
+# Backwards-compatible name. This is wall-clock MQTT cadence, not a reading
+# measurement interval.
+PUBLISH_INTERVAL = SIMULATOR_PUBLISH_INTERVAL_SECONDS
 
 
 def main():
 
-    if PUBLISH_INTERVAL <= 0:
+    if SIMULATOR_PUBLISH_INTERVAL_SECONDS <= 0:
         raise ValueError(
             "PUBLISH_INTERVAL must be positive"
         )
@@ -49,7 +60,7 @@ def main():
 
         print(
             f"[Simulator] Publish interval: "
-            f"{PUBLISH_INTERVAL} seconds"
+            f"{SIMULATOR_PUBLISH_INTERVAL_SECONDS} seconds"
         )
 
         print("[Simulator] Starting simulation")
@@ -97,7 +108,10 @@ def main():
             elapsed = time.monotonic() - cycle_start
 
             time.sleep(
-                max(0, PUBLISH_INTERVAL - elapsed)
+                max(
+                    0,
+                    SIMULATOR_PUBLISH_INTERVAL_SECONDS - elapsed
+                )
             )
 
         print("\n[Simulator] Dataset replay completed")

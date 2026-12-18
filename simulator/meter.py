@@ -6,7 +6,12 @@ import pandas as pd
 
 class VirtualMeter:
 
-    def __init__(self, meter_id, readings):
+    def __init__(
+        self,
+        meter_id,
+        readings,
+        measurement_interval_seconds=None
+    ):
         self.meter_id = meter_id
 
         self.readings = readings.sort_values(
@@ -20,6 +25,110 @@ class VirtualMeter:
             raise ValueError(
                 f"No readings found for {meter_id}"
             )
+
+        inferred_interval = (
+            self._infer_measurement_interval_seconds()
+        )
+
+        if measurement_interval_seconds is not None:
+
+            if measurement_interval_seconds <= 0:
+                raise ValueError(
+                    "Measurement interval must be positive"
+                )
+
+            if measurement_interval_seconds != inferred_interval:
+                raise ValueError(
+                    "Configured measurement interval does not match "
+                    "the source timestamps"
+                )
+
+        self.measurement_interval_seconds = inferred_interval
+
+    def _infer_measurement_interval_seconds(self):
+
+        declared_intervals = []
+
+        if "interval_seconds" in self.readings.columns:
+
+            declared_intervals = (
+                pd.to_numeric(
+                    self.readings["interval_seconds"],
+                    errors="raise"
+                )
+                .dropna()
+                .tolist()
+            )
+
+            if not declared_intervals:
+                raise ValueError(
+                    "Source interval_seconds cannot be empty"
+                )
+
+        timestamps = pd.to_datetime(
+            self.readings["timestamp"],
+            errors="raise"
+        ).sort_values()
+
+        timestamp_intervals = (
+            timestamps.diff()
+            .dropna()
+            .dt.total_seconds()
+            .tolist()
+        )
+
+        for values, source in (
+            (declared_intervals, "declared"),
+            (timestamp_intervals, "timestamp")
+        ):
+
+            if not values:
+                continue
+
+            if any(
+                value <= 0 or not float(value).is_integer()
+                for value in values
+            ):
+                raise ValueError(
+                    f"{source.capitalize()} measurement intervals "
+                    "must be positive whole seconds"
+                )
+
+        declared_unique = {
+            int(value) for value in declared_intervals
+        }
+
+        timestamp_unique = {
+            int(value) for value in timestamp_intervals
+        }
+
+        if len(declared_unique) > 1:
+            raise ValueError(
+                "Source contains multiple measurement intervals"
+            )
+
+        if len(timestamp_unique) > 1:
+            raise ValueError(
+                "Source timestamps contain multiple measurement intervals"
+            )
+
+        if declared_unique and timestamp_unique:
+
+            if declared_unique != timestamp_unique:
+                raise ValueError(
+                    "Declared measurement interval does not match "
+                    "the source timestamps"
+                )
+
+        interval_values = declared_unique or timestamp_unique
+
+        if not interval_values:
+            raise ValueError(
+                "At least two timestamps or a declared measurement "
+                "interval are required"
+            )
+
+        return interval_values.pop()
 
     def next_reading(self):
 
@@ -42,7 +151,7 @@ class VirtualMeter:
                 timezone.utc
             ).isoformat(),
 
-            "interval_seconds": 900,
+            "interval_seconds": self.measurement_interval_seconds,
 
             "voltage_v": float(row["voltage_v"]),
             "current_a": float(row["current_a"]),

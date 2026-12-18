@@ -25,6 +25,8 @@ analytical services.
 - WebSocket endpoint: /ws/live.
 - Datetime format: ISO 8601.
 - Target timezone: UTC (dataset timezone pending confirmation).
+- Current historical measurement and query timestamps are naive; no timezone
+  is assigned until the source timezone policy is confirmed.
 - Power: watts (W).
 - Energy: kilowatt-hours (kWh).
 - Voltage: volts (V).
